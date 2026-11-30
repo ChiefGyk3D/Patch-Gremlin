@@ -11,7 +11,7 @@ concurrency:
 jobs:
   auto-merge:
     if: github.event.pull_request.user.login == 'dependabot[bot]'
-    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/dependabot-auto-merge.yml@c49c1e0488ef10d7b21b11bb5a092a5fe68682dd # v1.34.0
+    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/dependabot-auto-merge.yml@0e0cef39590d96f7c10217b969ab413e88d72024 # v1.39.0
     permissions:
       contents: write
       pull-requests: write
