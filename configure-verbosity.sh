@@ -5,7 +5,7 @@
 
 set -euo pipefail
 
-PATCH_GREMLIN_VERSION="2.1.0"
+PATCH_GREMLIN_VERSION="2.1.1"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'

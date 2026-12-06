@@ -270,6 +270,15 @@ EOF
     [ -z "$(find "$out" -name '*.tmp.*' -print -quit)" ]
 }
 
+@test "prometheus textfile: output is readable by node_exporter" {
+    out="$SANDBOX/textfiles"; mkdir -p "$out"; chmod 755 "$out"
+    run env PATCH_GREMLIN_STATE_DIR="$SANDBOX/missing" \
+        PATCH_GREMLIN_TEXTFILE_DIR="$out" PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    [ "$(stat -c '%a' "$out/patch_gremlin.prom")" = 644 ]
+}
+
 @test "prometheus textfile: refuses a symlinked textfile directory" {
     mkdir -p "$SANDBOX/real-textfiles"
     ln -s "$SANDBOX/real-textfiles" "$SANDBOX/textfiles-link"
