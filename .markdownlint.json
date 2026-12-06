@@ -11,6 +11,9 @@
     "lines_above": 1,
     "lines_below": 1
   },
+  "MD024": {
+    "siblings_only": true
+  },
   "MD031": true,
   "MD032": true,
   "MD033": false,
