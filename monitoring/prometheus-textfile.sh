@@ -152,5 +152,6 @@ exec 3>"$tmp" || exit 1
     done
 } >&3
 exec 3>&-
+chmod 0644 -- "$tmp" || exit 1
 mv -f -- "$tmp" "$OUTPUT_FILE"
 trap - EXIT
