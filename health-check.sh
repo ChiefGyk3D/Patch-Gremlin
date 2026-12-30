@@ -30,10 +30,20 @@ EOF
 QUIET=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -q|--quiet) QUIET=true ;;
-        -h|--help)  usage; exit 0 ;;
-        -V|--version) echo "patch-gremlin $PATCH_GREMLIN_VERSION"; exit 0 ;;
-        *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+        -q | --quiet) QUIET=true ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        -V | --version)
+            echo "patch-gremlin $PATCH_GREMLIN_VERSION"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
     esac
     shift
 done
@@ -47,7 +57,7 @@ log() {
 # post-increment yields the OLD value. Under `set -e` that killed this script
 # on the very first problem it found, before it printed anything. Plain
 # assignment always returns 0.
-add_error()   { ERRORS=$((ERRORS + 1)); }
+add_error() { ERRORS=$((ERRORS + 1)); }
 add_warning() { WARNINGS=$((WARNINGS + 1)); }
 
 check_file() {
@@ -117,16 +127,17 @@ read_state() {
     mode="$(stat -c '%a' "$file" 2>/dev/null)" || return 1
     owner="$(stat -c '%u' "$file" 2>/dev/null)" || return 1
     expected_owner=0; [[ $(id -u) -eq 0 ]] || expected_owner="$(id -u)"
-    (( (8#$mode & 022) == 0 )) || return 1
+    (((8#$mode & 022) == 0)) || return 1
     [[ "$owner" == "$expected_owner" ]] || return 1
     while IFS= read -r line || [[ -n "$line" ]]; do
         [[ "$line" == *=* ]] || continue
-        key="${line%%=*}"; value="${line#*=}"
+        key="${line%%=*}"
+        value="${line#*=}"
         case "$key" in
             last_run_epoch) [[ "$value" =~ ^[0-9]+$ ]] && last_run_epoch="$value" ;;
             last_status) [[ "$value" =~ ^(updated|updates-available|no-updates|error)$ ]] && last_status="$value" ;;
         esac
-    done < "$file"
+    done <"$file"
 }
 if [[ -r "$STATE_DIR/state" ]]; then
     last_run_epoch=0
@@ -136,7 +147,7 @@ if [[ -r "$STATE_DIR/state" ]]; then
         add_warning
     fi
     if [[ "${last_run_epoch:-0}" -gt 0 ]]; then
-        age_hours=$(( ( $(date +%s) - last_run_epoch ) / 3600 ))
+        age_hours=$((($(date +%s) - last_run_epoch) / 3600))
         if [[ $age_hours -gt ${PATCH_GREMLIN_MAX_AGE_HOURS:-49} ]]; then
             log "⚠ Last run was ${age_hours}h ago"
             add_warning

@@ -15,29 +15,38 @@ read_state() {
     [[ -r "$file" && ! -L "$file" ]] || return 1
     mode="$(stat -c '%a' "$file" 2>/dev/null)" || return 1
     owner="$(stat -c '%u' "$file" 2>/dev/null)" || return 1
-    expected=0; [[ $(id -u) -eq 0 ]] || expected="$(id -u)"
-    (( (8#$mode & 022) == 0 )) || return 1
+    expected=0
+    [[ $(id -u) -eq 0 ]] || expected="$(id -u)"
+    (((8#$mode & 022) == 0)) || return 1
     [[ "$owner" == "$expected" ]] || return 1
     while IFS= read -r line || [[ -n "$line" ]]; do
-        [[ "$line" == *=* ]] || continue; key="${line%%=*}"; value="${line#*=}"
+        [[ "$line" == *=* ]] || continue
+        key="${line%%=*}"
+        value="${line#*=}"
         case "$key" in
-            last_run_epoch|last_success_epoch|held_back_count) [[ "$value" =~ ^[0-9]+$ ]] && printf -v "$key" %s "$value" ;;
+            last_run_epoch | last_success_epoch | held_back_count) [[ "$value" =~ ^[0-9]+$ ]] && printf -v "$key" %s "$value" ;;
             last_status) [[ "$value" =~ ^(updated|no-updates|updates-available|error|failed|none)$ ]] && last_status="$value" ;;
         esac
-    done < "$file"
+    done <"$file"
 }
 
 state_ok=false
-if read_state "$STATE_FILE" && (( last_run_epoch > 0 )) && (( $(date +%s) - last_run_epoch <= STALE_SECONDS )); then state_ok=true; fi
-if [[ "$state_ok" != true ]]; then last_status=unknown
-elif [[ "$last_status" == no-updates || "$last_status" == updates-available ]]; then last_status=none
-elif [[ "$last_status" == error ]]; then last_status=failed
+if read_state "$STATE_FILE" && ((last_run_epoch > 0)) && (($(date +%s) - last_run_epoch <= STALE_SECONDS)); then state_ok=true; fi
+if [[ "$state_ok" != true ]]; then
+    last_status=unknown
+elif [[ "$last_status" == no-updates || "$last_status" == updates-available ]]; then
+    last_status=none
+elif [[ "$last_status" == error ]]; then
+    last_status=failed
 fi
 [[ "$last_status" == updated && "$last_success_epoch" -eq 0 ]] && last_success_epoch="$last_run_epoch"
 
 simulation=""
-if [[ -r "${PATCH_GREMLIN_APT_SIMULATION_FILE:-}" ]]; then simulation="$(<"$PATCH_GREMLIN_APT_SIMULATION_FILE")"
-elif command -v apt-get >/dev/null 2>&1; then simulation="$(apt-get -s upgrade 2>/dev/null || true)"; fi
+if [[ -r "${PATCH_GREMLIN_APT_SIMULATION_FILE:-}" ]]; then
+    simulation="$(<"$PATCH_GREMLIN_APT_SIMULATION_FILE")"
+elif command -v apt-get >/dev/null 2>&1; then
+    simulation="$(apt-get -s upgrade 2>/dev/null || true)"
+fi
 
 declare -A pending_candidates=() candidate_kind=()
 while IFS= read -r package; do
@@ -50,7 +59,7 @@ pending_all="${#pending_candidates[@]}"
 policy=""
 if [[ -r "${PATCH_GREMLIN_APT_POLICY_FILE:-}" ]]; then
     policy="$(<"$PATCH_GREMLIN_APT_POLICY_FILE")"
-elif (( pending_all > 0 )) && command -v apt-cache >/dev/null 2>&1; then
+elif ((pending_all > 0)) && command -v apt-cache >/dev/null 2>&1; then
     mapfile -t policy_packages < <(printf '%s\n' "${!pending_candidates[@]}" | LC_ALL=C sort)
     policy="$(apt-cache policy "${policy_packages[@]}" 2>/dev/null || true)"
 fi
@@ -109,11 +118,11 @@ fi
 
 validate_textfile_dir() {
     local mode owner current_uid
-    [[ "$TEXTFILE_DIR" == /* && -d "$TEXTFILE_DIR" && ! -L "$TEXTFILE_DIR" ]] &&
-        [[ "$(realpath -e -- "$TEXTFILE_DIR" 2>/dev/null)" == "$TEXTFILE_DIR" ]] || {
+    if [[ "$TEXTFILE_DIR" != /* || ! -d "$TEXTFILE_DIR" || -L "$TEXTFILE_DIR" ]] ||
+        [[ "$(realpath -e -- "$TEXTFILE_DIR" 2>/dev/null)" != "$TEXTFILE_DIR" ]]; then
         echo "Refusing unsafe Prometheus textfile directory" >&2
         return 1
-    }
+    fi
     mode="$(stat -c '%a' -- "$TEXTFILE_DIR" 2>/dev/null)" || return 1
     owner="$(stat -c '%u' -- "$TEXTFILE_DIR" 2>/dev/null)" || return 1
     current_uid="$(id -u)" || return 1
@@ -121,7 +130,7 @@ validate_textfile_dir() {
         echo "Refusing Prometheus textfile directory with an unexpected owner" >&2
         return 1
     }
-    (( (8#$mode & 8#1022) == 0 )) || {
+    (((8#$mode & 8#1022) == 0)) || {
         echo "Refusing writable or sticky Prometheus textfile directory" >&2
         return 1
     }

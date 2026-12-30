@@ -38,11 +38,21 @@ EOF
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -y|--yes)       ASSUME_YES=true ;;
-        -s|--skip-live) SKIP_LIVE=true ;;
-        -h|--help)      usage; exit 0 ;;
-        -V|--version)   echo "patch-gremlin $PATCH_GREMLIN_VERSION"; exit 0 ;;
-        *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+        -y | --yes) ASSUME_YES=true ;;
+        -s | --skip-live) SKIP_LIVE=true ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        -V | --version)
+            echo "patch-gremlin $PATCH_GREMLIN_VERSION"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
     esac
     shift
 done
@@ -69,7 +79,7 @@ head2 "Environment"
 if [[ -f /etc/debian_version ]]; then
     OS_TYPE=debian; UPDATE_TIMER=apt-daily-upgrade.timer; UPGRADE_UNIT=apt-daily-upgrade.service
 elif [[ -f /etc/redhat-release ]] || [[ -f /etc/system-release ]]; then
-    OS_TYPE=rhel;   UPDATE_TIMER=dnf-automatic.timer;     UPGRADE_UNIT=dnf-automatic.service
+    OS_TYPE=rhel; UPDATE_TIMER=dnf-automatic.timer; UPGRADE_UNIT=dnf-automatic.service
 else
     echo -e "${RED}Unsupported OS${NC}" >&2
     exit 2
@@ -80,9 +90,9 @@ pass "Detected OS type: $OS_TYPE"
 head2 "Installation"
 # ---------------------------------------------------------------------------
 for f in /usr/local/bin/update-notifier.sh \
-         /usr/local/bin/patch-gremlin-health-check.sh \
-         /etc/systemd/system/update-notifier.service \
-         "/etc/systemd/system/${UPGRADE_UNIT}.d/patch-gremlin.conf"; do
+    /usr/local/bin/patch-gremlin-health-check.sh \
+    /etc/systemd/system/update-notifier.service \
+    "/etc/systemd/system/${UPGRADE_UNIT}.d/patch-gremlin.conf"; do
     if [[ -e "$f" ]]; then pass "Present: $f"; else fail "Missing: $f"; fi
 done
 
@@ -105,7 +115,7 @@ if [[ -f /etc/update-notifier/secrets.conf ]]; then
     fi
     endpoints=0
     for key in DISCORD_WEBHOOK SLACK_WEBHOOK TEAMS_WEBHOOK MATRIX_WEBHOOK \
-               MATRIX_HOMESERVER NTFY_URL GOTIFY_URL GENERIC_WEBHOOK_URL; do
+        MATRIX_HOMESERVER NTFY_URL GOTIFY_URL GENERIC_WEBHOOK_URL; do
         if grep -qE "^${key}=\"?[^\"[:space:]]+\"?$" /etc/update-notifier/secrets.conf; then
             endpoints=$((endpoints + 1))
         fi

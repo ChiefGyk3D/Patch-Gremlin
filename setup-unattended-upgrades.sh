@@ -28,10 +28,13 @@ PROFILE="default"
 STAGGER_MINUTES=""
 STAGGER_INDEX=""
 
-say()  { echo -e "$*"; }
-ok()   { echo -e "  ${GREEN}✓${NC} $*"; }
+say() { echo -e "$*"; }
+ok() { echo -e "  ${GREEN}✓${NC} $*"; }
 warn() { echo -e "${YELLOW}⚠ $*${NC}" >&2; }
-die()  { echo -e "${RED}Error: $*${NC}" >&2; exit 1; }
+die() {
+    echo -e "${RED}Error: $*${NC}" >&2
+    exit 1
+}
 
 # Resolve a system path under the staging prefix.
 p() { printf '%s%s' "$PG_ROOT" "$1"; }
@@ -46,7 +49,7 @@ write_file() {
     # new file, never a truncated systemd or APT configuration.
     tmp="$(mktemp "${path}.tmp.XXXXXX")"
     chmod 600 "$tmp"
-    if ! cat > "$tmp"; then
+    if ! cat >"$tmp"; then
         rm -f -- "$tmp"
         return 1
     fi
@@ -74,7 +77,7 @@ reject_control_chars() {
 
 run_systemctl() {
     if [[ -n "$PG_ROOT" ]]; then
-        echo "systemctl $*" >> "$PG_ROOT/systemctl.log"
+        echo "systemctl $*" >>"$PG_ROOT/systemctl.log"
         return 0
     fi
     systemctl "$@"
@@ -174,8 +177,8 @@ validate_timezone() {
 time_plus_minutes() {
     local hhmm="$1" add="$2" h m total
     h="${hhmm%%:*}"; m="${hhmm##*:}"
-    total=$(( (10#$h * 60 + 10#$m + add) % 1440 ))
-    printf '%02d:%02d' $(( total / 60 )) $(( total % 60 ))
+    total=$(((10#$h * 60 + 10#$m + add) % 1440))
+    printf '%02d:%02d' $((total / 60)) $((total % 60))
 }
 
 timer_randomized_delay() {
@@ -224,8 +227,10 @@ load_config_file() {
             continue
         fi
         # Strip one layer of matching quotes.
-        if [[ "$value" == \"*\" ]]; then value="${value:1:-1}"
-        elif [[ "$value" == \'*\' ]]; then value="${value:1:-1}"
+        if [[ "$value" == \"*\" ]]; then
+            value="${value:1:-1}"
+        elif [[ "$value" == \'*\' ]]; then
+            value="${value:1:-1}"
         fi
         # Values are used as Doppler secret NAMES; anything that could be
         # expanded or injected is rejected outright rather than executed.
@@ -236,7 +241,7 @@ load_config_file() {
         fi
         printf -v "$key" '%s' "$value"
         loaded=$((loaded + 1))
-    done < "$config_file"
+    done <"$config_file"
 
     ok "Loaded $loaded setting(s) from config${skipped:+, ignored $skipped}"
     return 0
@@ -262,7 +267,7 @@ detect_os() {
     # every apt-path assertion failed on Fedora and Rocky.
     if [[ -n "${PATCH_GREMLIN_OS_TYPE:-}" ]]; then
         case "$PATCH_GREMLIN_OS_TYPE" in
-            debian|rhel) OS_TYPE="$PATCH_GREMLIN_OS_TYPE" ;;
+            debian | rhel) OS_TYPE="$PATCH_GREMLIN_OS_TYPE" ;;
             *) die "PATCH_GREMLIN_OS_TYPE must be 'debian' or 'rhel' (got '$PATCH_GREMLIN_OS_TYPE')" ;;
         esac
     elif [[ "$OS_ID" =~ ^(debian|ubuntu|raspbian)$ ]] || [[ "$OS_LIKE" =~ debian ]]; then
@@ -311,9 +316,9 @@ automatic_package_name() {
 # units called dnf5-automatic.*.
 automatic_unit_for_package() {
     case "$1" in
-        yum-cron)                          echo "yum-cron" ;;
-        dnf5-plugin-automatic|dnf5-automatic) echo "dnf5-automatic" ;;
-        *)                                 echo "dnf-automatic" ;;
+        yum-cron) echo "yum-cron" ;;
+        dnf5-plugin-automatic | dnf5-automatic) echo "dnf5-automatic" ;;
+        *) echo "dnf-automatic" ;;
     esac
 }
 
@@ -338,9 +343,9 @@ resolve_automatic_units() {
     local preferred candidates=()
     preferred="$(automatic_unit_for_package "$AUTOMATIC_PACKAGE")"
     case "$preferred" in
-        yum-cron)       candidates=(yum-cron) ;;
+        yum-cron) candidates=(yum-cron) ;;
         dnf5-automatic) candidates=(dnf5-automatic dnf-automatic) ;;
-        *)              candidates=(dnf-automatic dnf5-automatic) ;;
+        *) candidates=(dnf-automatic dnf5-automatic) ;;
     esac
 
     # On a live system prefer whichever unit is genuinely present, so a
@@ -384,7 +389,7 @@ verify_proxmox_apt_policy() {
     command -v apt-config >/dev/null 2>&1 || die "apt-config is required to verify the Proxmox policy"
     mkdir -p "$(p /var/lib/patch-gremlin)"
     bootstrap="$(mktemp "$(p /var/lib/patch-gremlin)/apt-config.XXXXXX")"
-    printf 'Dir::Etc::parts "%s";\n' "$config_dir" > "$bootstrap"
+    printf 'Dir::Etc::parts "%s";\n' "$config_dir" >"$bootstrap"
     if ! dump="$(APT_CONFIG="$bootstrap" apt-config dump)"; then
         rm -f -- "$bootstrap"
         die "apt-config could not load the effective Proxmox policy"
@@ -542,17 +547,17 @@ EOF
     else
         backup_file /etc/apt/apt.conf.d/50unattended-upgrades
 
-    local origins
-    # shellcheck disable=SC2016 # ${distro_codename} is apt's variable, kept literal
-    if [[ "$UPDATE_TYPE" == "security" ]]; then
-        origins='        "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+        local origins
+        # shellcheck disable=SC2016 # ${distro_codename} is apt's variable, kept literal
+        if [[ "$UPDATE_TYPE" == "security" ]]; then
+            origins='        "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
         "origin=Debian,codename=${distro_codename}-security";
         "origin=Ubuntu,archive=${distro_codename}-security,label=Ubuntu";
         // Ubuntu Pro / ESM - LTS hosts silently skip these without them
         "origin=UbuntuESMApps,archive=${distro_codename}-apps-security";
         "origin=UbuntuESM,archive=${distro_codename}-infra-security";'
-    else
-        origins='        "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+        else
+            origins='        "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
         "origin=Debian,codename=${distro_codename}-security";
         "origin=Ubuntu,archive=${distro_codename}-security,label=Ubuntu";
         "origin=UbuntuESMApps,archive=${distro_codename}-apps-security";
@@ -561,12 +566,12 @@ EOF
         "origin=Debian,codename=${distro_codename}-updates";
         "origin=Ubuntu,archive=${distro_codename},label=Ubuntu";
         "origin=Ubuntu,archive=${distro_codename}-updates,label=Ubuntu";'
-    fi
+        fi
 
-    # Reboot an hour after the upgrade window rather than at a hardcoded 03:00,
-    # which could otherwise sit ~23 hours in the future.
-    local reboot_time
-    reboot_time="$(time_plus_minutes "$UPDATE_TIME" 60)"
+        # Reboot an hour after the upgrade window rather than at a hardcoded 03:00,
+        # which could otherwise sit ~23 hours in the future.
+        local reboot_time
+        reboot_time="$(time_plus_minutes "$UPDATE_TIME" 60)"
 
         write_file /etc/apt/apt.conf.d/50unattended-upgrades 644 <<EOF
 // Managed by Patch Gremlin v${PATCH_GREMLIN_VERSION} - regenerated on setup.
@@ -740,11 +745,11 @@ EOF
         # It now lives in one root-only EnvironmentFile.
         local v
         for v in DOPPLER_TOKEN DOPPLER_DISCORD_SECRET DOPPLER_TEAMS_SECRET DOPPLER_SLACK_SECRET \
-                 DOPPLER_MATRIX_SECRET DOPPLER_MATRIX_HOMESERVER_SECRET DOPPLER_MATRIX_USERNAME_SECRET \
-                 DOPPLER_MATRIX_PASSWORD_SECRET DOPPLER_MATRIX_ROOM_ID_SECRET DOPPLER_MATRIX_TOKEN_SECRET \
-                 DOPPLER_NTFY_URL_SECRET DOPPLER_NTFY_TOPIC_SECRET DOPPLER_NTFY_TOKEN_SECRET \
-                 DOPPLER_GOTIFY_URL_SECRET DOPPLER_GOTIFY_TOKEN_SECRET DOPPLER_WEBHOOK_SECRET \
-                 DOPPLER_HEALTHCHECK_SECRET DOPPLER_PUSHOVER_TOKEN_SECRET DOPPLER_PUSHOVER_USER_SECRET; do
+            DOPPLER_MATRIX_SECRET DOPPLER_MATRIX_HOMESERVER_SECRET DOPPLER_MATRIX_USERNAME_SECRET \
+            DOPPLER_MATRIX_PASSWORD_SECRET DOPPLER_MATRIX_ROOM_ID_SECRET DOPPLER_MATRIX_TOKEN_SECRET \
+            DOPPLER_NTFY_URL_SECRET DOPPLER_NTFY_TOPIC_SECRET DOPPLER_NTFY_TOKEN_SECRET \
+            DOPPLER_GOTIFY_URL_SECRET DOPPLER_GOTIFY_TOKEN_SECRET DOPPLER_WEBHOOK_SECRET \
+            DOPPLER_HEALTHCHECK_SECRET DOPPLER_PUSHOVER_TOKEN_SECRET DOPPLER_PUSHOVER_USER_SECRET; do
             reject_control_chars "$v" "${!v:-}"
         done
         write_file /etc/update-notifier/env 600 <<EOF
@@ -845,7 +850,7 @@ refresh_unit_home() {
     tmp="$(mktemp "${unit}.tmp.XXXXXX")"
     awk '/^Environment=HOME=/ {next}
          /^ExecStart=/ && !done {print "Environment=HOME=/var/lib/patch-gremlin/home"; done=1}
-         {print}' "$unit" > "$tmp"
+         {print}' "$unit" >"$tmp"
     chmod 644 "$tmp"
     mv -f -- "$tmp" "$unit"
 }
@@ -996,7 +1001,7 @@ remove_legacy_artifacts() {
     # Both dnf spellings: an install on Fedora 41+ lands under dnf5-automatic.
     local stale
     for stale in "$(p /etc/systemd/system/dnf-automatic.service.d/patch-gremlin.conf)" \
-                 "$(p /etc/systemd/system/dnf5-automatic.service.d/patch-gremlin.conf)"; do
+        "$(p /etc/systemd/system/dnf5-automatic.service.d/patch-gremlin.conf)"; do
         if [[ -f "$stale" ]] && grep -q 'DOPPLER_TOKEN' "$stale" 2>/dev/null; then
             rm -f "$stale"
             ok "Removed legacy dnf drop-in containing an inline Doppler token"
@@ -1092,7 +1097,7 @@ apply_timezone() {
     validate_timezone "$SYSTEM_TIMEZONE" || die "SYSTEM_TIMEZONE '$SYSTEM_TIMEZONE' is not a valid zone name"
     if [[ -n "$PG_ROOT" ]]; then
         mkdir -p "$(p /etc)"
-        echo "$SYSTEM_TIMEZONE" > "$(p /etc/timezone)"
+        echo "$SYSTEM_TIMEZONE" >"$(p /etc/timezone)"
         ok "Timezone staged as $SYSTEM_TIMEZONE"
         return 0
     fi
@@ -1100,7 +1105,7 @@ apply_timezone() {
         timedatectl set-timezone "$SYSTEM_TIMEZONE" || die "Failed to set timezone to $SYSTEM_TIMEZONE"
     else
         ln -sf "/usr/share/zoneinfo/$SYSTEM_TIMEZONE" /etc/localtime
-        echo "$SYSTEM_TIMEZONE" > /etc/timezone
+        echo "$SYSTEM_TIMEZONE" >/etc/timezone
     fi
     ok "Timezone set to $SYSTEM_TIMEZONE ($(date))"
 }
@@ -1145,24 +1150,28 @@ gather_local_secrets() {
 
     say "\n${YELLOW}Notification endpoints${NC} (leave blank to skip):"
     prompt LOCAL_DISCORD_WEBHOOK "Discord webhook URL: " ""
-    prompt LOCAL_SLACK_WEBHOOK   "Slack webhook URL: " ""
-    prompt LOCAL_TEAMS_WEBHOOK   "Teams webhook URL: " ""
-    prompt LOCAL_NTFY_URL        "ntfy server URL (e.g. https://ntfy.sh): " ""
+    prompt LOCAL_SLACK_WEBHOOK "Slack webhook URL: " ""
+    prompt LOCAL_TEAMS_WEBHOOK "Teams webhook URL: " ""
+    prompt LOCAL_NTFY_URL "ntfy server URL (e.g. https://ntfy.sh): " ""
     [[ -n "$LOCAL_NTFY_URL" ]] && prompt LOCAL_NTFY_TOPIC "ntfy topic: " ""
-    prompt LOCAL_GOTIFY_URL      "Gotify message URL: " ""
+    prompt LOCAL_GOTIFY_URL "Gotify message URL: " ""
     [[ -n "$LOCAL_GOTIFY_URL" ]] && prompt LOCAL_GOTIFY_TOKEN "Gotify app token: " ""
 
     say "\n${YELLOW}Matrix${NC}\n  1) Skip  2) Webhook  3) Homeserver + access token  4) Homeserver + password"
     prompt MATRIX_CHOICE "Enter choice [1-4] (default: 1): " "1"
     case "$MATRIX_CHOICE" in
         2) prompt LOCAL_MATRIX_WEBHOOK "Matrix webhook URL: " "" ;;
-        3) prompt LOCAL_MATRIX_HOMESERVER "Homeserver (https://matrix.org): " ""
-           prompt LOCAL_MATRIX_ACCESS_TOKEN "Access token: " "" "true"
-           prompt LOCAL_MATRIX_ROOM_ID "Room ID (!room:server): " "" ;;
-        4) prompt LOCAL_MATRIX_HOMESERVER "Homeserver (https://matrix.org): " ""
-           prompt LOCAL_MATRIX_USERNAME "Username (@user:server): " ""
-           prompt LOCAL_MATRIX_PASSWORD "Password: " "" "true"
-           prompt LOCAL_MATRIX_ROOM_ID "Room ID (!room:server): " "" ;;
+        3)
+            prompt LOCAL_MATRIX_HOMESERVER "Homeserver (https://matrix.org): " ""
+            prompt LOCAL_MATRIX_ACCESS_TOKEN "Access token: " "" "true"
+            prompt LOCAL_MATRIX_ROOM_ID "Room ID (!room:server): " ""
+            ;;
+        4)
+            prompt LOCAL_MATRIX_HOMESERVER "Homeserver (https://matrix.org): " ""
+            prompt LOCAL_MATRIX_USERNAME "Username (@user:server): " ""
+            prompt LOCAL_MATRIX_PASSWORD "Password: " "" "true"
+            prompt LOCAL_MATRIX_ROOM_ID "Room ID (!room:server): " ""
+            ;;
     esac
 
     configured="${LOCAL_DISCORD_WEBHOOK}${LOCAL_SLACK_WEBHOOK}${LOCAL_TEAMS_WEBHOOK}${LOCAL_MATRIX_WEBHOOK}${LOCAL_MATRIX_HOMESERVER}${LOCAL_NTFY_URL}${LOCAL_GOTIFY_URL}${LOCAL_WEBHOOK_URL}${LOCAL_HEALTHCHECK_PING_URL}${LOCAL_PUSHOVER_TOKEN}"
@@ -1188,15 +1197,15 @@ ensure_doppler() {
     if [[ "$OS_TYPE" == "debian" ]]; then
         apt-get update && apt-get install -y apt-transport-https ca-certificates curl gnupg
         curl -sLf --retry 3 --tlsv1.2 --proto "=https" \
-            'https://packages.doppler.com/public/cli/gpg.DE2A7741A397C129.key' \
-            | gpg --dearmor -o /usr/share/keyrings/doppler-archive-keyring.gpg
+            'https://packages.doppler.com/public/cli/gpg.DE2A7741A397C129.key' |
+            gpg --dearmor -o /usr/share/keyrings/doppler-archive-keyring.gpg
         echo "deb [signed-by=/usr/share/keyrings/doppler-archive-keyring.gpg] https://packages.doppler.com/public/cli/deb/debian any-version main" \
-            > /etc/apt/sources.list.d/doppler-cli.list
+            >/etc/apt/sources.list.d/doppler-cli.list
         apt-get update && apt-get install -y doppler
     else
         rpm --import 'https://packages.doppler.com/public/cli/gpg.DE2A7741A397C129.key'
         curl -sLf --retry 3 --tlsv1.2 --proto "=https" \
-            'https://packages.doppler.com/public/cli/config.rpm.txt' > /etc/yum.repos.d/doppler-cli.repo
+            'https://packages.doppler.com/public/cli/config.rpm.txt' >/etc/yum.repos.d/doppler-cli.repo
         "$PACKAGE_MANAGER" install -y doppler
     fi
     command -v doppler &>/dev/null || die "Failed to install the Doppler CLI - see https://docs.doppler.com/docs/install-cli"
@@ -1216,18 +1225,18 @@ verify_install() {
         # like a later manual run, instead of a token inherited from this shell.
         # HOME is the unit's: a root-owned 0700 directory the service can write.
         dry_out="$(env -u DOPPLER_TOKEN HOME="$(p /var/lib/patch-gremlin/home)" PATCH_GREMLIN_DRY_RUN=true \
-           PATCH_GREMLIN_ENV_FILE="$(p /etc/update-notifier/env)" \
-           PATCH_GREMLIN_SECRETS_FILE="$(p /etc/update-notifier/secrets.conf)" \
-           PATCH_GREMLIN_STATE_DIR="$(p /var/lib/patch-gremlin)" \
-           "$notifier" 2>&1)" || dry_rc=$?
+            PATCH_GREMLIN_ENV_FILE="$(p /etc/update-notifier/env)" \
+            PATCH_GREMLIN_SECRETS_FILE="$(p /etc/update-notifier/secrets.conf)" \
+            PATCH_GREMLIN_STATE_DIR="$(p /var/lib/patch-gremlin)" \
+            "$notifier" 2>&1)" || dry_rc=$?
         if [[ "$dry_rc" -eq 0 ]]; then
             ok "Notification dry-run succeeded"
         else
             # One safe line: the last ERROR line plus the CLI's own message
             # (the notifier already redacts it), any Doppler-token-shaped
             # text removed, length capped.
-            reason="$(printf '%s\n' "$dry_out" | grep -E 'ERROR|Doppler said' | tail -n 2 \
-                | tr '\n' ';' | tr -cd '[:print:]' | tr -d '\134' | sed -E 's/dp\.[a-z]+\.[A-Za-z0-9]+/[REDACTED]/g' | cut -c1-300)"
+            reason="$(printf '%s\n' "$dry_out" | grep -E 'ERROR|Doppler said' | tail -n 2 |
+                tr '\n' ';' | tr -cd '[:print:]' | tr -d '\134' | sed -E 's/dp\.[a-z]+\.[A-Za-z0-9]+/[REDACTED]/g' | cut -c1-300)"
             warn "Notification dry-run failed (exit $dry_rc): ${reason:-no error line captured} - check secrets with: sudo $SCRIPT_DIR/diagnose-config.sh"
         fi
     fi
@@ -1254,11 +1263,11 @@ verify_install() {
 check_effective_home() {
     local env_line part last_home="" parts=()
     if [[ -n "$PG_ROOT" && "${PATCH_GREMLIN_TEST_SYSTEMCTL:-}" != "true" ]] ||
-       ! command -v systemctl >/dev/null 2>&1; then
+        ! command -v systemctl >/dev/null 2>&1; then
         return 0
     fi
     env_line="$(systemctl show -p Environment --value update-notifier.service 2>/dev/null || true)"
-    read -ra parts <<< "$env_line"
+    read -ra parts <<<"$env_line"
     for part in ${parts[@]+"${parts[@]}"}; do
         if [[ "$part" == HOME=* ]]; then last_home="$part"; fi
     done
@@ -1276,20 +1285,45 @@ main() {
     local update_only=false
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            -y|--non-interactive) NON_INTERACTIVE=true ;;
-            -u|--update-only)     update_only=true ;;
+            -y | --non-interactive) NON_INTERACTIVE=true ;;
+            -u | --update-only) update_only=true ;;
             --profile)
-                [[ $# -ge 2 ]] || { echo "--profile requires a value" >&2; exit 2; }
-                PROFILE="$2"; shift ;;
+                [[ $# -ge 2 ]] || {
+                    echo "--profile requires a value" >&2
+                    exit 2
+                }
+                PROFILE="$2"
+                shift
+                ;;
             --stagger-minutes)
-                [[ $# -ge 2 ]] || { echo "--stagger-minutes requires an integer" >&2; exit 2; }
-                STAGGER_MINUTES="$2"; shift ;;
+                [[ $# -ge 2 ]] || {
+                    echo "--stagger-minutes requires an integer" >&2
+                    exit 2
+                }
+                STAGGER_MINUTES="$2"
+                shift
+                ;;
             --stagger-index)
-                [[ $# -ge 2 ]] || { echo "--stagger-index requires an integer" >&2; exit 2; }
-                STAGGER_INDEX="$2"; shift ;;
-            -h|--help)            usage; exit 0 ;;
-            -V|--version)         echo "patch-gremlin $PATCH_GREMLIN_VERSION"; exit 0 ;;
-            *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+                [[ $# -ge 2 ]] || {
+                    echo "--stagger-index requires an integer" >&2
+                    exit 2
+                }
+                STAGGER_INDEX="$2"
+                shift
+                ;;
+            -h | --help)
+                usage
+                exit 0
+                ;;
+            -V | --version)
+                echo "patch-gremlin $PATCH_GREMLIN_VERSION"
+                exit 0
+                ;;
+            *)
+                echo "Unknown option: $1" >&2
+                usage >&2
+                exit 2
+                ;;
         esac
         shift
     done
@@ -1303,11 +1337,11 @@ main() {
             echo "--stagger-minutes and --stagger-index require unsigned integers and must be used together" >&2
             exit 2
         }
-        (( STAGGER_MINUTES >= 60 )) || {
+        ((STAGGER_MINUTES >= 60)) || {
             echo "--stagger-minutes must be at least 60" >&2
             exit 2
         }
-        (( STAGGER_MINUTES * STAGGER_INDEX < 1440 )) || {
+        ((STAGGER_MINUTES * STAGGER_INDEX < 1440)) || {
             echo "stagger offset must be less than 1440 minutes" >&2
             exit 2
         }
@@ -1380,7 +1414,7 @@ main() {
         local base_minutes stagger_offset
         base_minutes=$((10#${UPDATE_TIME%%:*} * 60 + 10#${UPDATE_TIME##*:}))
         stagger_offset=$((STAGGER_MINUTES * STAGGER_INDEX))
-        (( base_minutes + stagger_offset < 1440 )) || {
+        ((base_minutes + stagger_offset < 1440)) || {
             echo "staggered update time must remain within the same day" >&2
             exit 2
         }

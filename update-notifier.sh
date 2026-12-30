@@ -184,10 +184,10 @@ resolve_hostname() {
     # Bash sets HOSTNAME itself; /proc and /etc are the last resorts.
     [[ -n "$h" ]] || h="${HOSTNAME:-}"
     if [[ -z "$h" && -r /proc/sys/kernel/hostname ]]; then
-        read -r h < /proc/sys/kernel/hostname || h=""
+        read -r h </proc/sys/kernel/hostname || h=""
     fi
     if [[ -z "$h" && -r /etc/hostname ]]; then
-        read -r h < /etc/hostname || h=""
+        read -r h </etc/hostname || h=""
     fi
     printf '%s' "${h:-unknown-host}"
 }
@@ -301,8 +301,8 @@ count_pending_updates() {
         PENDING_TOTAL="$(printf '%s\n' "$listing" | wc -l | tr -d '[:space:]')"
         PENDING_SECURITY="$(printf '%s\n' "$listing" | grep -c -- '-security' || true)"
         PENDING_SECURITY="${PENDING_SECURITY//[^0-9]/}"
-        PENDING_NAMES="$(printf '%s\n' "$listing" | awk -F/ '{print $1}' \
-            | head -n "$MAX_PACKAGE_NAMES" | paste -sd', ' - || true)"
+        PENDING_NAMES="$(printf '%s\n' "$listing" | awk -F/ '{print $1}' |
+            head -n "$MAX_PACKAGE_NAMES" | paste -sd', ' - || true)"
         return 0
     fi
 
@@ -320,8 +320,8 @@ count_pending_updates() {
     out="$(printf '%s\n' "$out" | grep -vE '^(Last metadata|Obsoleting|Security:|$)' || true)"
     [[ -n "$out" ]] || return 0
     PENDING_TOTAL="$(printf '%s\n' "$out" | wc -l | tr -d '[:space:]')"
-    PENDING_NAMES="$(printf '%s\n' "$out" | awk '{print $1}' | sed 's/\.[^.]*$//' \
-        | head -n "$MAX_PACKAGE_NAMES" | paste -sd', ' - || true)"
+    PENDING_NAMES="$(printf '%s\n' "$out" | awk '{print $1}' | sed 's/\.[^.]*$//' |
+        head -n "$MAX_PACKAGE_NAMES" | paste -sd', ' - || true)"
 
     set +e
     local sec
@@ -367,10 +367,10 @@ build_summary() {
 
     # ---- one-line summary ----
     case "$UPDATE_STATUS" in
-        updated)           UPDATE_SUMMARY="${UPGRADED_COUNT} package(s) updated" ;;
+        updated) UPDATE_SUMMARY="${UPGRADED_COUNT} package(s) updated" ;;
         updates-available) UPDATE_SUMMARY="${PENDING_TOTAL} package(s) available" ;;
-        no-updates)        UPDATE_SUMMARY="System is up to date" ;;
-        error)             UPDATE_SUMMARY="Update run reported an error" ;;
+        no-updates) UPDATE_SUMMARY="System is up to date" ;;
+        error) UPDATE_SUMMARY="Update run reported an error" ;;
     esac
 
     # ---- multi-line body ----
@@ -473,7 +473,7 @@ make_curl_config() {
         for h in "$@"; do
             [[ -n "$h" ]] && printf 'header = %s\n' "$(curl_config_quote "$h")"
         done
-    } > "$MAKE_TEMP_RESULT"
+    } >"$MAKE_TEMP_RESULT"
 }
 
 # http_post <url> <payload-file> <platform> [method] [-H <header>]...
@@ -548,7 +548,7 @@ healthcheck_enabled() { [[ "${HEALTHCHECK_PING_URL:-}" =~ ^https:// ]]; }
 healthcheck_ping() {
     local phase="$1" detail="${2:-}" url base query cfg response code
     [[ "${HEALTHCHECK_PING_URL:-}" =~ ^https:// ]] || { log "WARNING: Health-check ping URL must use HTTPS"; return 1; }
-    case "$phase" in start|fail|success) ;; *) return 1 ;; esac
+    case "$phase" in start | fail | success) ;; *) return 1 ;; esac
     base="${HEALTHCHECK_PING_URL%%\?*}"; query=""
     [[ "$HEALTHCHECK_PING_URL" == *\?* ]] && query="${HEALTHCHECK_PING_URL#*\?}"
     url="${base%/}"
@@ -595,31 +595,81 @@ pushover_form_body() {
 pushover_send() {
     local tmp cfg response code
     if [[ ! "${PUSHOVER_PRIORITY:-0}" =~ ^(0|2)$ ]] ||
-       { [[ "${PUSHOVER_PRIORITY:-0}" == 2 ]] && [[ ! "${PUSHOVER_RETRY:-}" =~ ^[1-9][0-9]*$ || ! "${PUSHOVER_EXPIRE:-}" =~ ^[1-9][0-9]*$ ]]; }; then
+        { [[ "${PUSHOVER_PRIORITY:-0}" == 2 ]] && [[ ! "${PUSHOVER_RETRY:-}" =~ ^[1-9][0-9]*$ || ! "${PUSHOVER_EXPIRE:-}" =~ ^[1-9][0-9]*$ ]]; }; then
         log "WARNING: invalid Pushover priority/retry/expire settings"
         record_result Pushover false
         return
     fi
-    make_temp; tmp="$MAKE_TEMP_RESULT"; pushover_form_body > "$tmp"
-    make_curl_config 'https://api.pushover.net/1/messages.json'; cfg="$MAKE_TEMP_RESULT"
-    [[ "$DRY_RUN" == true ]] && { log "DRY_RUN: would send notification to Pushover"; return; }
+    make_temp
+    tmp="$MAKE_TEMP_RESULT"
+    pushover_form_body >"$tmp"
+    make_curl_config 'https://api.pushover.net/1/messages.json'
+    cfg="$MAKE_TEMP_RESULT"
+    [[ "$DRY_RUN" == true ]] && {
+        log "DRY_RUN: would send notification to Pushover"
+        return
+    }
     response="$(curl -sS -w '\n%{http_code}' --proto '=https' --tlsv1.2 --max-time 15 \
         -H 'Content-Type: application/x-www-form-urlencoded' --data-binary @"$tmp" -K "$cfg" 2>/dev/null || printf '\n000')"
     code="$(printf '%s' "$response" | tail -n1 | tr -cd 0-9)"
-    if [[ "${code:-0}" -ge 200 && "${code:-0}" -lt 300 ]]; then record_result Pushover true
-    else log "WARNING: Pushover delivery failed (HTTP ${code:-0}); not retrying"; record_result Pushover false; fi
+    if [[ "${code:-0}" -ge 200 && "${code:-0}" -lt 300 ]]; then
+        record_result Pushover true
+    else
+        log "WARNING: Pushover delivery failed (HTTP ${code:-0}); not retrying"
+        record_result Pushover false
+    fi
 }
 
-backend_healthcheck() { healthcheck_enabled && healthcheck_send || true; }
-backend_discord() { [[ -n "${DISCORD_WEBHOOK:-}" ]] && notify_discord "$DISCORD_WEBHOOK" || true; }
-backend_slack() { [[ -n "${SLACK_WEBHOOK:-}" ]] && notify_slack "$SLACK_WEBHOOK" || true; }
-backend_teams() { [[ -n "${TEAMS_WEBHOOK:-}" ]] && notify_teams "$TEAMS_WEBHOOK" || true; }
-backend_ntfy() { [[ -n "${NTFY_URL:-}" ]] && notify_ntfy "$NTFY_URL" || true; }
-backend_gotify() { [[ -n "${GOTIFY_URL:-}" ]] && notify_gotify "$GOTIFY_URL" || true; }
-backend_webhook() { [[ -n "${GENERIC_WEBHOOK_URL:-}" ]] && notify_webhook_generic "$GENERIC_WEBHOOK_URL" || true; }
-backend_matrix_webhook() { [[ "${MATRIX_MODE:-none}" == webhook ]] && notify_matrix_webhook "$MATRIX_WEBHOOK" || true; }
-backend_matrix_api() { [[ "${MATRIX_MODE:-none}" == api ]] && notify_matrix_api || true; }
-backend_pushover() { pushover_enabled && pushover_send || true; }
+backend_healthcheck() {
+    if healthcheck_enabled; then
+        healthcheck_send || true
+    fi
+}
+backend_discord() {
+    if [[ -n "${DISCORD_WEBHOOK:-}" ]]; then
+        notify_discord "$DISCORD_WEBHOOK" || true
+    fi
+}
+backend_slack() {
+    if [[ -n "${SLACK_WEBHOOK:-}" ]]; then
+        notify_slack "$SLACK_WEBHOOK" || true
+    fi
+}
+backend_teams() {
+    if [[ -n "${TEAMS_WEBHOOK:-}" ]]; then
+        notify_teams "$TEAMS_WEBHOOK" || true
+    fi
+}
+backend_ntfy() {
+    if [[ -n "${NTFY_URL:-}" ]]; then
+        notify_ntfy "$NTFY_URL" || true
+    fi
+}
+backend_gotify() {
+    if [[ -n "${GOTIFY_URL:-}" ]]; then
+        notify_gotify "$GOTIFY_URL" || true
+    fi
+}
+backend_webhook() {
+    if [[ -n "${GENERIC_WEBHOOK_URL:-}" ]]; then
+        notify_webhook_generic "$GENERIC_WEBHOOK_URL" || true
+    fi
+}
+backend_matrix_webhook() {
+    if [[ "${MATRIX_MODE:-none}" == webhook ]]; then
+        notify_matrix_webhook "$MATRIX_WEBHOOK" || true
+    fi
+}
+backend_matrix_api() {
+    if [[ "${MATRIX_MODE:-none}" == api ]]; then
+        notify_matrix_api || true
+    fi
+}
+backend_pushover() {
+    if pushover_enabled; then
+        pushover_send || true
+    fi
+}
 
 register_backend backend_healthcheck
 register_backend backend_discord
@@ -639,7 +689,7 @@ notify_discord() {
     local url="$1" tmp
     validate_webhook "$url" "Discord" || { record_result Discord false; return; }
     make_temp; tmp="$MAKE_TEMP_RESULT"
-    cat > "$tmp" <<EOF
+    cat >"$tmp" <<EOF
 {
   "username": "$(json_escape "$BOT_NAME")",
   "embeds": [
@@ -660,7 +710,7 @@ notify_slack() {
     local url="$1" tmp
     validate_webhook "$url" "Slack" || { record_result Slack false; return; }
     make_temp; tmp="$MAKE_TEMP_RESULT"
-    cat > "$tmp" <<EOF
+    cat >"$tmp" <<EOF
 {
   "text": "$(json_escape "$NOTIFICATION_TITLE")",
   "blocks": [
@@ -691,7 +741,7 @@ notify_teams() {
     make_temp; tmp="$MAKE_TEMP_RESULT"
     # Adaptive Card wrapped for a Power Automate "Post to Teams" flow, which is
     # what replaced the retired Office 365 MessageCard connectors.
-    cat > "$tmp" <<EOF
+    cat >"$tmp" <<EOF
 {
   "type": "message",
   "attachments": [
@@ -725,7 +775,7 @@ notify_ntfy() {
     local url="$1" tmp
     validate_webhook "$url" "ntfy" || { record_result ntfy false; return; }
     make_temp; tmp="$MAKE_TEMP_RESULT"
-    cat > "$tmp" <<EOF
+    cat >"$tmp" <<EOF
 {
   "topic": "$(json_escape "${NTFY_TOPIC:-}")",
   "title": "$(json_escape "$NOTIFICATION_TITLE")",
@@ -747,7 +797,7 @@ notify_gotify() {
     local url="$1" tmp
     validate_webhook "$url" "Gotify" || { record_result Gotify false; return; }
     make_temp; tmp="$MAKE_TEMP_RESULT"
-    cat > "$tmp" <<EOF
+    cat >"$tmp" <<EOF
 {
   "title": "$(json_escape "$NOTIFICATION_TITLE")",
   "message": "$(json_escape "$SUMMARY_BODY")",
@@ -764,7 +814,7 @@ notify_webhook_generic() {
     local url="$1" tmp
     validate_webhook "$url" "Webhook" || { record_result Webhook false; return; }
     make_temp; tmp="$MAKE_TEMP_RESULT"
-    cat > "$tmp" <<EOF
+    cat >"$tmp" <<EOF
 {
   "host": "$(json_escape "$HOST_NAME")",
   "status": "$(json_escape "$UPDATE_STATUS")",
@@ -795,7 +845,7 @@ matrix_login() {
     make_temp; tmp="$MAKE_TEMP_RESULT"
     local localpart="$MATRIX_USERNAME"
     [[ "$MATRIX_USERNAME" =~ ^@([^:]+): ]] && localpart="${BASH_REMATCH[1]}"
-    cat > "$tmp" <<EOF
+    cat >"$tmp" <<EOF
 {
   "type": "m.login.password",
   "identifier": { "type": "m.id.user", "user": "$(json_escape "$localpart")" },
@@ -859,7 +909,7 @@ notify_matrix_api() {
 
     make_temp; tmp="$MAKE_TEMP_RESULT"
     local body="${NOTIFICATION_TITLE}"$'\n\n'"${UPDATE_SUMMARY} at ${LAST_RUN}"$'\n\n'"${SUMMARY_BODY}"
-    cat > "$tmp" <<EOF
+    cat >"$tmp" <<EOF
 { "msgtype": "m.text", "body": "$(json_escape "$body")" }
 EOF
     txn="pg-$(date +%s)-$$"
@@ -876,7 +926,7 @@ notify_matrix_webhook() {
     validate_webhook "$url" "Matrix" || { record_result Matrix false; return; }
     make_temp; tmp="$MAKE_TEMP_RESULT"
     local body="${NOTIFICATION_TITLE}"$'\n\n'"${UPDATE_SUMMARY} at ${LAST_RUN}"$'\n\n'"${SUMMARY_BODY}"
-    cat > "$tmp" <<EOF
+    cat >"$tmp" <<EOF
 {
   "text": "$(json_escape "$body")",
   "format": "plain",
@@ -899,7 +949,7 @@ file_is_safe() {
     mode="$(stat -c '%a' "$f" 2>/dev/null || echo 777)"
     owner="$(stat -c '%u' "$f" 2>/dev/null || echo 65534)"
     # Secrets and configuration must not be accessible to group or other.
-    if (( (8#$mode & 077) != 0 )) && [[ "$ALLOW_INSECURE_SECRET_FILE" != "true" ]]; then
+    if (((8#$mode & 077) != 0)) && [[ "$ALLOW_INSECURE_SECRET_FILE" != "true" ]]; then
         log "WARNING: refusing $f - permissions $mode expose secrets; set PATCH_GREMLIN_ALLOW_INSECURE_SECRET_FILE=true to override"
         return 1
     fi
@@ -925,7 +975,11 @@ unquote_value() {
                 next="${v:i+1:1}"
                 # shellcheck disable=SC1003 # '\' below is a literal-backslash case pattern, not an escaped quote
                 case "$next" in
-                    '\'|'"'|'$'|'`') out+="$next"; i=$((i + 1)); continue ;;
+                    '\' | '"' | '$' | '`')
+                        out+="$next"
+                        i=$((i + 1))
+                        continue
+                        ;;
                 esac
             fi
             out+="$c"
@@ -958,11 +1012,15 @@ parse_kv_file() {
         fi
         value="$(unquote_value "$value"; printf x)"; value="${value%x}"
         case "$key" in
-            NTFY_PRIORITY|GOTIFY_PRIORITY)
-                [[ "$value" =~ ^[0-9]+$ ]] || { log "NOTE: ignoring non-numeric $key"; continue; } ;;
+            NTFY_PRIORITY | GOTIFY_PRIORITY)
+                [[ "$value" =~ ^[0-9]+$ ]] || {
+                    log "NOTE: ignoring non-numeric $key"
+                    continue
+                }
+                ;;
         esac
         printf -v "$key" '%s' "$value"
-    done < "$file"
+    done <"$file"
 }
 
 # Run the Doppler CLI with the service token in ITS environment only.
@@ -988,7 +1046,7 @@ doppler_dir_ok() {
     [[ -n "$h" && ! -L "$h" && -d "$h" ]] || return 1
     mode="$(stat -c '%a' "$h" 2>/dev/null || echo 777)"
     owner="$(stat -c '%u' "$h" 2>/dev/null || echo 65534)"
-    [[ "$owner" == "$(id -u)" ]] && (( (8#$mode & 8#077) == 0 ))
+    [[ "$owner" == "$(id -u)" ]] && (((8#$mode & 8#077) == 0))
 }
 
 # Sets CLI_HOME_DIR to the directory the CLI may use, or fails with one line.
@@ -1070,7 +1128,7 @@ load_secrets() {
             [[ "$key" =~ ^(SECRET_MODE|DOPPLER_TOKEN|DOPPLER_[A-Z_]+_SECRET)$ ]] || continue
             # Only fill in what the environment has not already provided.
             [[ -n "${!key:-}" ]] || printf -v "$key" '%s' "$value"
-        done < "$ENV_FILE"
+        done <"$ENV_FILE"
         # An inherited allexport would have re-exported the assignment above.
         if [[ -n "${DOPPLER_TOKEN+x}" ]]; then export -n DOPPLER_TOKEN; fi
         if [[ "$xtrace" == true ]]; then set -x; fi
@@ -1161,7 +1219,7 @@ write_state() {
     [[ "$UPDATE_STATUS" == updated || "$UPDATE_STATUS" == no-updates ]] && previous_success="$now"
     [[ -e "${PATCH_GREMLIN_REBOOT_REQUIRED_FILE:-/var/run/reboot-required}" ]] && reboot=1
     mkdir -p "$STATE_DIR" 2>/dev/null || return 0
-    cat > "$STATE_DIR/state" 2>/dev/null <<EOF || true
+    cat >"$STATE_DIR/state" 2>/dev/null <<EOF || true
 last_run_epoch=$now
 last_success_epoch=$previous_success
 last_status=$UPDATE_STATUS
@@ -1187,10 +1245,14 @@ write_event() {
     [[ -n "$EVENTS_FILE" && "$DRY_RUN" != true ]] || return 0
     local dir line
     dir="$(dirname "$EVENTS_FILE")"; mkdir -p "$dir" 2>/dev/null || { log "WARNING: cannot create SIEM events directory"; return 0; }
-    if [[ -f "$EVENTS_FILE" ]] && (( $(stat -c '%s' "$EVENTS_FILE" 2>/dev/null || echo 0) >= EVENTS_MAX_BYTES )); then
+    if [[ -f "$EVENTS_FILE" ]] && (($(stat -c '%s' "$EVENTS_FILE" 2>/dev/null || echo 0) >= EVENTS_MAX_BYTES)); then
         mv -f "$EVENTS_FILE" "$EVENTS_FILE.1" 2>/dev/null || true
     fi
-    line="$(event_json)"; printf '%s\n' "$line" >> "$EVENTS_FILE" 2>/dev/null || { log "WARNING: cannot append SIEM event"; return 0; }
+    line="$(event_json)"
+    printf '%s\n' "$line" >>"$EVENTS_FILE" 2>/dev/null || {
+        log "WARNING: cannot append SIEM event"
+        return 0
+    }
     chmod 600 "$EVENTS_FILE" 2>/dev/null || true
     local log_host log_rid
     log_host="${HOST_NAME:-unknown}"; log_host="${log_host//[^A-Za-z0-9._-]/_}"
@@ -1218,10 +1280,20 @@ main() {
     RUN_STARTED="$(date +%s)"
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            -h|--help)    usage; exit 0 ;;
-            -V|--version) echo "patch-gremlin $PATCH_GREMLIN_VERSION"; exit 0 ;;
-            -n|--dry-run) DRY_RUN=true ;;
-            *) log "ERROR: unknown option: $1"; usage >&2; exit 2 ;;
+            -h | --help)
+                usage
+                exit 0
+                ;;
+            -V | --version)
+                echo "patch-gremlin $PATCH_GREMLIN_VERSION"
+                exit 0
+                ;;
+            -n | --dry-run) DRY_RUN=true ;;
+            *)
+                log "ERROR: unknown option: $1"
+                usage >&2
+                exit 2
+                ;;
         esac
         shift
     done
@@ -1236,7 +1308,7 @@ main() {
     # swallowing every subsequent log line. Open the fd only once we know the
     # path is writable.
     if command -v flock >/dev/null 2>&1 && [[ "${PATCH_GREMLIN_NO_LOCK:-}" != "true" ]] &&
-       : 2>/dev/null >>"$LOCK_FILE"; then
+        : 2>/dev/null >>"$LOCK_FILE"; then
         exec 9>>"$LOCK_FILE"
         if ! flock -n 9; then
             log "INFO: another Patch Gremlin run is in progress, exiting"
@@ -1259,7 +1331,7 @@ main() {
     if [[ -n "$MATRIX_WEBHOOK" ]]; then
         matrix_mode="webhook"
     elif [[ -n "$MATRIX_HOMESERVER" && -n "$MATRIX_ROOM_ID" ]] &&
-         { [[ -n "$MATRIX_ACCESS_TOKEN" ]] || [[ -n "$MATRIX_USERNAME" && -n "$MATRIX_PASSWORD" ]]; }; then
+        { [[ -n "$MATRIX_ACCESS_TOKEN" ]] || [[ -n "$MATRIX_USERNAME" && -n "$MATRIX_PASSWORD" ]]; }; then
         matrix_mode="api"
     fi
     MATRIX_MODE="$matrix_mode"
@@ -1270,7 +1342,7 @@ main() {
     fi
 
     if [[ -z "$DISCORD_WEBHOOK$TEAMS_WEBHOOK$SLACK_WEBHOOK$NTFY_URL$GOTIFY_URL$GENERIC_WEBHOOK_URL$HEALTHCHECK_PING_URL$PUSHOVER_TOKEN" ]] &&
-       [[ "$matrix_mode" == "none" ]]; then
+        [[ "$matrix_mode" == "none" ]]; then
         log "ERROR: No notification methods configured."
         if [[ "${SECRET_MODE:-doppler}" == "local" ]]; then
             log "Configure at least one webhook in $SECRETS_FILE, or re-run the setup script."
@@ -1284,7 +1356,7 @@ main() {
     local snapshot=""
     if [[ -r "$LOG_FILE" ]]; then
         make_temp; snapshot="$MAKE_TEMP_RESULT"
-        tail -n "$MAX_LOG_LINES" "$LOG_FILE" > "$snapshot" 2>/dev/null || cp "$LOG_FILE" "$snapshot"
+        tail -n "$MAX_LOG_LINES" "$LOG_FILE" >"$snapshot" 2>/dev/null || cp "$LOG_FILE" "$snapshot"
     else
         log "WARNING: log file $LOG_FILE not readable; reporting on pending updates only"
     fi
@@ -1302,19 +1374,23 @@ main() {
         updated)
             NOTIFICATION_TITLE="System Updates Applied on $HOST_NAME"
             NOTIFICATION_HEADLINE="✅ System Updates Applied"
-            NOTIFICATION_COLOR=$COLOR_GREEN ;;
+            NOTIFICATION_COLOR=$COLOR_GREEN
+            ;;
         updates-available)
             NOTIFICATION_TITLE="System Updates Available on $HOST_NAME"
             NOTIFICATION_HEADLINE="📦 System Updates Available"
-            NOTIFICATION_COLOR=$COLOR_ORANGE ;;
+            NOTIFICATION_COLOR=$COLOR_ORANGE
+            ;;
         no-updates)
             NOTIFICATION_TITLE="System Update Check Complete on $HOST_NAME"
             NOTIFICATION_HEADLINE="✅ Update Check Complete"
-            NOTIFICATION_COLOR=$COLOR_BLUE ;;
+            NOTIFICATION_COLOR=$COLOR_BLUE
+            ;;
         error)
             NOTIFICATION_TITLE="System Update Error on $HOST_NAME"
             NOTIFICATION_HEADLINE="❌ System Update Error"
-            NOTIFICATION_COLOR=$COLOR_RED ;;
+            NOTIFICATION_COLOR=$COLOR_RED
+            ;;
     esac
     NOTIFICATION_DESC="$UPDATE_SUMMARY at $LAST_RUN"
 
@@ -1326,13 +1402,16 @@ main() {
     dispatch_backends
 
     [[ "$DRY_RUN" == "true" ]] || write_state
-    RUN_DURATION=$(( $(date +%s) - RUN_STARTED ))
+    RUN_DURATION=$(($(date +%s) - RUN_STARTED))
     HELD_BACK_COUNT="${HELD_BACK_COUNT:-0}"
-    REBOOT_REQUIRED=0; [[ -e "${PATCH_GREMLIN_REBOOT_REQUIRED_FILE:-/var/run/reboot-required}" ]] && REBOOT_REQUIRED=1
+    REBOOT_REQUIRED=0
+    [[ -e "${PATCH_GREMLIN_REBOOT_REQUIRED_FILE:-/var/run/reboot-required}" ]] && REBOOT_REQUIRED=1
     write_event
     if healthcheck_enabled; then
-        if [[ "$UPDATE_STATUS" == error ]]; then healthcheck_ping fail "${SUMMARY_BODY:-update run failed}" || true
-        else healthcheck_ping success "" || true
+        if [[ "$UPDATE_STATUS" == error ]]; then
+            healthcheck_ping fail "${SUMMARY_BODY:-update run failed}" || true
+        else
+            healthcheck_ping success "" || true
         fi
     fi
 

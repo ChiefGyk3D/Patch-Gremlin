@@ -40,12 +40,22 @@ EOF
 TARGET=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -q|--quiet)   TARGET="false" ;;
-        -v|--verbose) TARGET="true" ;;
-        -s|--show)    TARGET="show" ;;
-        -h|--help)    usage; exit 0 ;;
-        -V|--version) echo "patch-gremlin $PATCH_GREMLIN_VERSION"; exit 0 ;;
-        *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+        -q | --quiet) TARGET="false" ;;
+        -v | --verbose) TARGET="true" ;;
+        -s | --show) TARGET="show" ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        -V | --version)
+            echo "patch-gremlin $PATCH_GREMLIN_VERSION"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
     esac
     shift
 done
@@ -134,7 +144,7 @@ set_directive() {
     if grep -q "^[[:space:]]*${key}" "$file"; then
         sed -i "s|^[[:space:]]*${key}[[:space:]]*\"[^\"]*\";|${key} ${quoted}${value}${quoted};|" "$file"
     else
-        echo "${key} ${quoted}${value}${quoted};" >> "$file"
+        echo "${key} ${quoted}${value}${quoted};" >>"$file"
     fi
     echo -e "${GREEN}✓${NC} $(basename "$file"): ${key} = ${value}"
 }
