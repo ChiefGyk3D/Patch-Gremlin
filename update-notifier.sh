@@ -1310,24 +1310,53 @@ max_bytes = int(max_bytes_s)
 expected_uid = int(expected_uid_s)
 payload = sys.stdin.buffer.read()
 
-dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-try:
-    dir_fd = os.open(dir_path, dir_flags)
-except OSError as exc:
-    sys.stderr.write(f"open dir failed: {exc}\n")
+if not dir_path.startswith("/") or not base or "/" in base or base in (".", ".."):
+    sys.stderr.write("invalid events path\n")
     sys.exit(1)
 
+parts = [p for p in dir_path.split("/") if p]
+if ".." in parts or "." in parts:
+    sys.stderr.write("path traversal segment refused\n")
+    sys.exit(1)
+
+dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+dir_fd = -1
 fd = -1
 try:
-    dst = os.fstat(dir_fd)
-    if not stat.S_ISDIR(dst.st_mode):
+    dir_fd = os.open("/", dir_flags)
+    root_st = os.fstat(dir_fd)
+    if not stat.S_ISDIR(root_st.st_mode) or root_st.st_uid != 0:
+        sys.stderr.write("root directory check failed\n")
         sys.exit(1)
-    if dst.st_uid != expected_uid:
-        sys.stderr.write("events directory owner mismatch\n")
-        sys.exit(1)
-    if (dst.st_mode & 0o1022) != 0:
-        sys.stderr.write("events directory permissions are writable or sticky\n")
-        sys.exit(1)
+
+    for idx, comp in enumerate(parts):
+        next_fd = os.open(comp, dir_flags, dir_fd=dir_fd)
+        os.close(dir_fd)
+        dir_fd = next_fd
+        st = os.fstat(dir_fd)
+        if not stat.S_ISDIR(st.st_mode):
+            sys.exit(1)
+        is_leaf = idx == len(parts) - 1
+        if is_leaf:
+            if st.st_uid != expected_uid:
+                sys.stderr.write("events directory owner mismatch\n")
+                sys.exit(1)
+            if (st.st_mode & 0o1022) != 0:
+                sys.stderr.write("events directory permissions are writable or sticky\n")
+                sys.exit(1)
+        else:
+            allowed_uids = (0,) if expected_uid == 0 else (0, expected_uid)
+            if st.st_uid not in allowed_uids:
+                sys.stderr.write("events ancestor directory owner mismatch\n")
+                sys.exit(1)
+            if (st.st_mode & 0o002) != 0 and (st.st_mode & 0o1000) == 0:
+                sys.stderr.write("events ancestor directory is world-writable without sticky bit\n")
+                sys.exit(1)
+
+    if not parts:
+        st = os.fstat(dir_fd)
+        if st.st_uid != expected_uid or (st.st_mode & 0o1022) != 0:
+            sys.exit(1)
 
     open_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
     fd = os.open(base, open_flags, 0o600, dir_fd=dir_fd)
@@ -1360,10 +1389,14 @@ try:
     written = 0
     while written < len(view):
         written += os.write(fd, view[written:])
+except OSError as exc:
+    sys.stderr.write(f"events write failed: {exc}\n")
+    sys.exit(1)
 finally:
     if fd >= 0:
         os.close(fd)
-    os.close(dir_fd)
+    if dir_fd >= 0:
+        os.close(dir_fd)
 ' "$dir" "$base" "$max_bytes" "$expected_uid"; then
         log "WARNING: refusing to append SIEM event to unsafe path"
         return 0

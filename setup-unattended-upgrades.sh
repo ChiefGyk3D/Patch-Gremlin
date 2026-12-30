@@ -826,6 +826,18 @@ validate_managed_dir() {
         if [[ -e "$cur" && ! -d "$cur" ]]; then
             die "$cur exists and is not a directory; refusing to use it for $label"
         fi
+        if [[ -d "$cur" ]]; then
+            owner="$(stat -c '%u' -- "$cur" 2>/dev/null)" || die "Cannot inspect owner of $cur"
+            mode="$(stat -c '%a' -- "$cur" 2>/dev/null)" || die "Cannot inspect mode of $cur"
+            if [[ $EUID -eq 0 ]]; then
+                [[ "$owner" == "0" ]] || die "$cur must be owned by root for $label"
+            elif [[ "$owner" != "0" && "$owner" != "$EUID" ]]; then
+                die "$cur has an unexpected owner for $label"
+            fi
+            if (( (8#$mode & 8#0002) != 0 && (8#$mode & 8#1000) == 0 )); then
+                die "$cur has unsafe permissions ($mode); refusing to use it for $label"
+            fi
+        fi
     done
     if [[ -L "$target" ]]; then
         die "$target is a symlink; refusing to use it for $label"

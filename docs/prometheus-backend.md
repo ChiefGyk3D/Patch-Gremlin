@@ -28,8 +28,14 @@ freshness and fails closed if APT state or commands are broken:
   regular, non-symlink file with a non-future mtime. When both stamp and
   release timestamps are valid, the older timestamp is reported as the
   effective freshness timestamp.
-- `apt-get -s upgrade` and `apt-cache policy` exit codes are checked instead
-  of being ignored.
+- `PATCH_GREMLIN_APT_LISTS_MAX_AGE_SECONDS` (default `259200`, 72 hours;
+  valid range `1` to `31536000`) bounds the maximum allowed age of the
+  effective APT list timestamp. Lists older than this threshold still export
+  their timestamp and age metrics, but fail closed with
+  `patch_gremlin_collector_success 0` and omit pending package counts.
+- `apt-get -s upgrade`, `apt-cache policy`, and their output parsers are
+  checked for exit status and completeness (every simulated pending package
+  must resolve to a classified candidate repository row).
 - If list freshness, `apt-get -s upgrade`, or `apt-cache policy` fails, the
   collector emits `patch_gremlin_collector_success 0` alongside
   `patch_gremlin_apt_lists_timestamp_seconds`, reboot-required metrics, and

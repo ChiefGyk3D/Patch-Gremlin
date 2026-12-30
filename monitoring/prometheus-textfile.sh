@@ -10,6 +10,7 @@ REBOOT_FILE="${PATCH_GREMLIN_REBOOT_REQUIRED_FILE:-/var/run/reboot-required}"
 REBOOT_PKGS_FILE="${PATCH_GREMLIN_REBOOT_REQUIRED_PKGS_FILE:-/var/run/reboot-required.pkgs}"
 APT_STAMP_FILE="${PATCH_GREMLIN_APT_STAMP_FILE:-/var/lib/apt/periodic/update-success-stamp}"
 APT_LISTS_DIR="${PATCH_GREMLIN_APT_LISTS_DIR:-/var/lib/apt/lists}"
+APT_LISTS_MAX_AGE_SECONDS="${PATCH_GREMLIN_APT_LISTS_MAX_AGE_SECONDS:-259200}"
 
 now="$(date +%s)"
 if [[ ! "$now" =~ ^[0-9]+$ ]]; then
@@ -132,6 +133,13 @@ check_apt_lists_freshness() {
     else
         effective_lists_mtime="$lists_mtime"
     fi
+    if [[ ! "$APT_LISTS_MAX_AGE_SECONDS" =~ ^[1-9][0-9]*$ ]] ||
+        (( ${#APT_LISTS_MAX_AGE_SECONDS} > 10 || APT_LISTS_MAX_AGE_SECONDS > 31536000 )); then
+        return 1
+    fi
+    if (( now - effective_lists_mtime > APT_LISTS_MAX_AGE_SECONDS )); then
+        return 1
+    fi
     apt_lists_ok=true
     return 0
 }
@@ -162,14 +170,19 @@ fi
 declare -A pending_candidates=() candidate_kind=()
 pending_all=0
 if [[ "$apt_ok" == true ]]; then
-    while IFS= read -r package; do
-        if [[ -n "$package" ]]; then
-            pending_candidates["$package"]=1
-        fi
-    done < <(printf '%s\n' "$simulation" | awk '
+    sim_packages=""
+    if ! sim_packages="$(printf '%s\n' "$simulation" | awk '
         /^Inst / && $2 ~ /^[a-z0-9][a-z0-9+.-]*(:[a-z0-9]+)?$/ { print $2 }
-    ')
-    pending_all="${#pending_candidates[@]}"
+    ')"; then
+        apt_ok=false
+    else
+        while IFS= read -r package; do
+            if [[ -n "$package" ]]; then
+                pending_candidates["$package"]=1
+            fi
+        done <<< "$sim_packages"
+        pending_all="${#pending_candidates[@]}"
+    fi
 fi
 
 policy_ok=false
@@ -250,16 +263,7 @@ if [[ "$apt_lists_ok" == true && "$apt_ok" == true && "$policy_ok" == true ]]; t
     fi
 
     if [[ "$policy_parsed_ok" == true ]]; then
-        collector_success=1
-        for package in "${!pending_candidates[@]}"; do
-            if [[ "${candidate_kind[$package]:-}" == security ]]; then
-                pending_security=$((pending_security + 1))
-            elif [[ "${candidate_kind[$package]:-}" == proxmox ]]; then
-                pending_proxmox=$((pending_proxmox + 1))
-            fi
-        done
-
-        held="$(printf '%s\n' "$simulation" | awk '
+        if ! held="$(printf '%s\n' "$simulation" | awk '
             /^The following packages have been kept back:/ {
                 in_list=1
                 sub(/^The following packages have been kept back:[[:space:]]*/, "")
@@ -272,8 +276,21 @@ if [[ "$apt_lists_ok" == true && "$apt_ok" == true && "$policy_ok" == true ]]; t
             }
             in_list { in_list=0 }
             END { print count + 0 }
-        ')"
-        if [[ "$held" -le 0 ]]; then
+        ')"; then
+            policy_parsed_ok=false
+        fi
+    fi
+
+    if [[ "$policy_parsed_ok" == true ]]; then
+        collector_success=1
+        for package in "${!pending_candidates[@]}"; do
+            if [[ "${candidate_kind[$package]:-}" == security ]]; then
+                pending_security=$((pending_security + 1))
+            elif [[ "${candidate_kind[$package]:-}" == proxmox ]]; then
+                pending_proxmox=$((pending_proxmox + 1))
+            fi
+        done
+        if [[ ! "$held" =~ ^[0-9]+$ || "$held" -le 0 ]]; then
             held="${held_back_count:-0}"
         fi
     fi

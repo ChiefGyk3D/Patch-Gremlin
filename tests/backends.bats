@@ -171,6 +171,12 @@ EOF
     EVENTS_FILE="$unsafe_dir/events.jsonl" EVENTS_MAX_BYTES=1048576 write_event
     [ ! -e "$unsafe_dir/events.jsonl" ]
 
+    # Symlinked ancestor directory must be refused even when leaf directory is valid.
+    real_parent="$SANDBOX/real-anc/leaf"; mkdir -p "$real_parent"; chmod 750 "$real_parent"
+    ln -s "$SANDBOX/real-anc" "$SANDBOX/sym-anc"
+    EVENTS_FILE="$SANDBOX/sym-anc/leaf/events.jsonl" EVENTS_MAX_BYTES=1048576 write_event
+    [ ! -e "$real_parent/events.jsonl" ]
+
     # Oversized EVENTS_MAX_BYTES (2^64) must fall back to default 1048576, not wrap to 0.
     cap_dir="$SANDBOX/cap-events"; mkdir -p "$cap_dir"; chmod 750 "$cap_dir"
     EVENTS_FILE="$cap_dir/events.jsonl" EVENTS_MAX_BYTES=18446744073709551616 write_event

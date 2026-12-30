@@ -678,6 +678,26 @@ EOF
     refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
 }
 
+@test "prometheus textfile: stale apt lists beyond max age fail closed while reporting age" {
+    out="$SANDBOX/textfiles"; stale_lists="$SANDBOX/stale-lists"
+    mkdir -p "$out" "$stale_lists"
+    stale_ts=$(( $(date +%s) - 432000 ))
+    : > "$stale_lists/security.debian.org_debian-security_dists_bookworm-security_InRelease"
+    touch -d "@$stale_ts" "$stale_lists/security.debian.org_debian-security_dists_bookworm-security_InRelease"
+
+    run env PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_LISTS_DIR="$stale_lists" \
+        PATCH_GREMLIN_APT_STAMP_FILE="$SANDBOX/no-such-stamp" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 0' "$out/patch_gremlin.prom"
+    grep -Fxq "patch_gremlin_apt_lists_timestamp_seconds $stale_ts" "$out/patch_gremlin.prom"
+    grep -q '^patch_gremlin_apt_lists_age_seconds [0-9][0-9]*$' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_held_back_packages' "$out/patch_gremlin.prom"
+}
+
 @test "prometheus textfile: classifies Ubuntu security and ESM origins alongside Debian and Proxmox" {
     out="$SANDBOX/textfiles"; mkdir -p "$out"
     sim="$SANDBOX/ubuntu-sim.txt"
