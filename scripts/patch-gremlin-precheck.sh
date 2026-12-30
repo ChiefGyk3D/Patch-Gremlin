@@ -1,0 +1,312 @@
+#!/bin/bash
+#
+# Patch Gremlin - Pre-patch enterprise safety checks
+# Verifies free disk space on / and /boot, dpkg database health, and Proxmox
+# cluster quorum before unattended-upgrades applies packages.
+# https://github.com/ChiefGyk3D/Patch-Gremlin
+
+set -euo pipefail
+
+PATCH_GREMLIN_VERSION="2.1.1"
+
+STATE_DIR="${PATCH_GREMLIN_STATE_DIR:-/var/lib/patch-gremlin}"
+STATE_DIR="${STATE_DIR%/}"
+[[ -n "$STATE_DIR" ]] || STATE_DIR="/"
+PRECHECK_FILE="${STATE_DIR}/precheck"
+
+ROOT_FS="${PATCH_GREMLIN_ROOT_FS:-/}"
+BOOT_FS="${PATCH_GREMLIN_BOOT_FS:-/boot}"
+PVE_ROOT="${PATCH_GREMLIN_PVE_ROOT:-/etc/pve}"
+if [[ -n "${PATCH_GREMLIN_COROSYNC_CONF+x}" ]]; then
+    COROSYNC_CONF="$PATCH_GREMLIN_COROSYNC_CONF"
+elif [[ -n "${PATCH_GREMLIN_PVE_ROOT+x}" ]]; then
+    COROSYNC_CONF=""
+else
+    COROSYNC_CONF="/etc/corosync/corosync.conf"
+fi
+
+MIN_ROOT_MIB="${PATCH_GREMLIN_MIN_ROOT_MIB:-2048}"
+MIN_BOOT_MIB="${PATCH_GREMLIN_MIN_BOOT_MIB:-200}"
+CMD_TIMEOUT="${PATCH_GREMLIN_PRECHECK_TIMEOUT:-15}"
+FORCE_SYSTEMCTL="${PATCH_GREMLIN_FORCE_SYSTEMCTL:-false}"
+
+PRECHECK_TMP=""
+# shellcheck disable=SC2317 # invoked via EXIT trap
+cleanup() {
+    if [[ -n "$PRECHECK_TMP" ]]; then
+        rm -f -- "$PRECHECK_TMP"
+    fi
+}
+
+usage() {
+    cat <<EOF
+Patch Gremlin pre-patch safety check v${PATCH_GREMLIN_VERSION}
+
+Usage: patch-gremlin-precheck [OPTIONS]
+
+Verifies free space on / and /boot, dpkg --audit cleanliness, and Proxmox VE
+cluster quorum (when clustered) before unattended-upgrades runs.
+
+Options:
+  -h, --help      Show this help and exit
+  -V, --version   Show the version and exit
+
+Environment:
+  PATCH_GREMLIN_MIN_ROOT_MIB=2048     Minimum free MiB on /
+  PATCH_GREMLIN_MIN_BOOT_MIB=200      Minimum free MiB on /boot (if present)
+  PATCH_GREMLIN_STATE_DIR=PATH        State directory (default: /var/lib/patch-gremlin)
+  PATCH_GREMLIN_PRECHECK_TIMEOUT=15   Per-command timeout in seconds
+EOF
+}
+
+log_msg() {
+    logger -t "patch-gremlin-precheck" -- "$*" 2>/dev/null || true
+    printf '%s\n' "$*" >&2
+}
+
+sanitize_reason() {
+    printf '%s' "$1" \
+        | tr '\r\n\t' '   ' \
+        | tr -cd '[:print:]' \
+        | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' \
+        | cut -c1-256
+}
+
+run_bounded() {
+    if command -v timeout >/dev/null 2>&1; then
+        timeout -k 5 "$CMD_TIMEOUT" "$@"
+    else
+        "$@"
+    fi
+}
+
+validate_state_dir() {
+    local resolved mode owner current_uid
+    if [[ "$STATE_DIR" != /* ]]; then
+        log_msg "Refusing non-absolute state directory"
+        return 1
+    fi
+    if [[ -L "$STATE_DIR" ]]; then
+        log_msg "Refusing symlinked state directory"
+        return 1
+    fi
+    if [[ ! -e "$STATE_DIR" ]]; then
+        install -d -m 755 -- "$STATE_DIR" || return 1
+    fi
+    if [[ ! -d "$STATE_DIR" || -L "$STATE_DIR" ]]; then
+        log_msg "Refusing unsafe state directory"
+        return 1
+    fi
+    resolved="$(realpath -e -- "$STATE_DIR" 2>/dev/null)" || return 1
+    if [[ "$resolved" != "$STATE_DIR" ]]; then
+        log_msg "Refusing state directory with symlinked path component"
+        return 1
+    fi
+    mode="$(stat -c '%a' -- "$STATE_DIR" 2>/dev/null)" || return 1
+    owner="$(stat -c '%u' -- "$STATE_DIR" 2>/dev/null)" || return 1
+    current_uid="$(id -u)" || return 1
+    if [[ "$owner" != "0" && "$owner" != "$current_uid" ]]; then
+        log_msg "Refusing state directory with unexpected owner"
+        return 1
+    fi
+    if (( (8#$mode & 8#1022) != 0 )); then
+        log_msg "Refusing writable or sticky state directory"
+        return 1
+    fi
+    if [[ -L "$PRECHECK_FILE" ]]; then
+        log_msg "Refusing symlinked precheck state file"
+        return 1
+    fi
+    if [[ -e "$PRECHECK_FILE" && ! -f "$PRECHECK_FILE" ]]; then
+        log_msg "Refusing non-regular precheck state file"
+        return 1
+    fi
+    return 0
+}
+
+write_precheck_state() {
+    local status="$1" reason="$2" epoch="$3" quorum_status="$4" quorum_ok="$5"
+    validate_state_dir || return 1
+    umask 077
+    PRECHECK_TMP="$(mktemp "$STATE_DIR/.precheck.tmp.XXXXXX")" || return 1
+    chmod 600 -- "$PRECHECK_TMP" || return 1
+    {
+        printf 'precheck_status=%s\n' "$status"
+        printf 'precheck_reason=%s\n' "$reason"
+        printf 'precheck_epoch=%s\n' "$epoch"
+        printf 'quorum_status=%s\n' "$quorum_status"
+        printf 'quorum_ok=%s\n' "$quorum_ok"
+    } > "$PRECHECK_TMP"
+    chmod 600 -- "$PRECHECK_TMP" || return 1
+    if [[ -L "$PRECHECK_FILE" ]]; then
+        log_msg "Refusing symlinked precheck state file"
+        return 1
+    fi
+    mv -f -- "$PRECHECK_TMP" "$PRECHECK_FILE" || return 1
+    PRECHECK_TMP=""
+    return 0
+}
+
+trigger_notifier() {
+    if [[ -d /run/systemd/system || "$FORCE_SYSTEMCTL" == "true" ]]; then
+        if command -v systemctl >/dev/null 2>&1; then
+            run_bounded systemctl start --no-block update-notifier.service >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
+FAILURES=()
+add_failure() {
+    FAILURES+=("$1")
+}
+
+check_fs_space() {
+    local label="$1" path="$2" min_mib="$3" df_out avail df_rc=0
+    if [[ ! -d "$path" ]]; then
+        add_failure "path missing for ${label} free space check"
+        return 0
+    fi
+    if ! command -v df >/dev/null 2>&1; then
+        add_failure "df command not found"
+        return 0
+    fi
+    set +e
+    df_out="$(run_bounded df -Pm -- "$path" 2>/dev/null)"
+    df_rc=$?
+    set -e
+    if (( df_rc != 0 )); then
+        add_failure "cannot determine free space on ${label}"
+        return 0
+    fi
+    avail="$(printf '%s\n' "$df_out" | awk 'NR == 2 { print $4 }')"
+    if [[ ! "$avail" =~ ^[0-9]+$ ]]; then
+        add_failure "cannot parse free space on ${label}"
+        return 0
+    fi
+    if (( avail < min_mib )); then
+        add_failure "insufficient free space on ${label} (${avail} MiB available, need ${min_mib} MiB)"
+    fi
+}
+
+check_dpkg_audit() {
+    local audit_out audit_rc=0
+    if ! command -v dpkg >/dev/null 2>&1; then
+        add_failure "dpkg command not found"
+        return 0
+    fi
+    set +e
+    audit_out="$(run_bounded dpkg --audit 2>&1)"
+    audit_rc=$?
+    set -e
+    if (( audit_rc != 0 )); then
+        add_failure "dpkg --audit failed (exit ${audit_rc})"
+    elif [[ -n "${audit_out//[[:space:]]/}" ]]; then
+        add_failure "dpkg --audit reported package database issues"
+    fi
+}
+
+QUORUM_STATUS="na"
+QUORUM_OK="na"
+
+check_proxmox_quorum() {
+    local clustered=false pvecm_out pvecm_rc=0
+    if [[ -f "$PVE_ROOT/corosync.conf" ]]; then
+        clustered=true
+    elif [[ -n "$COROSYNC_CONF" && -f "$COROSYNC_CONF" ]]; then
+        clustered=true
+    fi
+    if [[ "$clustered" != "true" ]]; then
+        QUORUM_STATUS="na"
+        QUORUM_OK="na"
+        return 0
+    fi
+    if ! command -v pvecm >/dev/null 2>&1; then
+        QUORUM_STATUS="lost"
+        QUORUM_OK="0"
+        add_failure "Proxmox cluster configured but pvecm command not found"
+        return 0
+    fi
+    set +e
+    pvecm_out="$(run_bounded pvecm status 2>&1)"
+    pvecm_rc=$?
+    set -e
+    if (( pvecm_rc == 0 )) && printf '%s\n' "$pvecm_out" | grep -Eq '^[[:space:]]*Quorate:[[:space:]]+Yes[[:space:]]*$'; then
+        QUORUM_STATUS="ok"
+        QUORUM_OK="1"
+    else
+        QUORUM_STATUS="lost"
+        QUORUM_OK="0"
+        add_failure "Proxmox cluster quorum lost"
+    fi
+}
+
+main() {
+    trap cleanup EXIT
+    if [[ $# -gt 0 ]]; then
+        case "$1" in
+            -h|--help)
+                usage
+                exit 0
+                ;;
+            -V|--version)
+                printf 'patch-gremlin-precheck %s\n' "$PATCH_GREMLIN_VERSION"
+                exit 0
+                ;;
+            *)
+                printf 'Unknown option: %s\n' "$1" >&2
+                usage >&2
+                exit 2
+                ;;
+        esac
+    fi
+
+    local now
+    now="$(date +%s)"
+
+    if [[ ! "$CMD_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then
+        CMD_TIMEOUT=15
+        add_failure "invalid PATCH_GREMLIN_PRECHECK_TIMEOUT configuration"
+    fi
+    if [[ ! "$MIN_ROOT_MIB" =~ ^[0-9]+$ ]]; then
+        add_failure "invalid PATCH_GREMLIN_MIN_ROOT_MIB configuration"
+    else
+        check_fs_space "/" "$ROOT_FS" "$MIN_ROOT_MIB"
+    fi
+    if [[ ! "$MIN_BOOT_MIB" =~ ^[0-9]+$ ]]; then
+        add_failure "invalid PATCH_GREMLIN_MIN_BOOT_MIB configuration"
+    elif [[ -d "$BOOT_FS" && ! -L "$BOOT_FS" ]]; then
+        check_fs_space "/boot" "$BOOT_FS" "$MIN_BOOT_MIB"
+    fi
+
+    check_dpkg_audit
+    check_proxmox_quorum
+
+    if [[ ${#FAILURES[@]} -eq 0 ]]; then
+        if ! write_precheck_state "ok" "ok" "$now" "$QUORUM_STATUS" "$QUORUM_OK"; then
+            log_msg "Pre-patch safety checks blocked updates: unable to safely write precheck state"
+            trigger_notifier
+            exit 1
+        fi
+        log_msg "Pre-patch safety checks passed (quorum=${QUORUM_STATUS})"
+        exit 0
+    fi
+
+    local joined="" item reason
+    for item in "${FAILURES[@]}"; do
+        if [[ -n "$joined" ]]; then
+            joined+="; "
+        fi
+        joined+="$item"
+    done
+    reason="$(sanitize_reason "$joined")"
+    [[ -n "$reason" ]] || reason="pre-patch safety check failed"
+
+    if ! write_precheck_state "blocked" "$reason" "$now" "$QUORUM_STATUS" "$QUORUM_OK"; then
+        log_msg "WARNING: unable to safely write blocked precheck state"
+    fi
+    log_msg "Pre-patch safety checks blocked updates: ${reason}"
+    trigger_notifier
+    exit 1
+}
+
+main "$@"

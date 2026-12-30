@@ -395,5 +395,111 @@ EOF
     [ "$status" -eq 0 ]
     grep -Fxq 'node_reboot_required 0' "$out/patch_gremlin.prom"
     grep -Fxq 'patch_gremlin_reboot_required_packages 0' "$out/patch_gremlin.prom"
+    grep -Fxq 'patch_gremlin_reboot_required_since_timestamp_seconds 0' "$out/patch_gremlin.prom"
     [ ! -e "$reboot" ]; [ ! -e "$pkgs" ]
+}
+
+@test "prometheus textfile: reboot_required_since emits mtime for regular file and 0 for symlink or future mtime" {
+    out="$SANDBOX/textfiles"; mkdir -p "$out"
+    reboot="$SANDBOX/reboot-required"
+    printf 'restart required\n' > "$reboot"
+    touch -d '@1700000000' "$reboot"
+
+    run env PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        PATCH_GREMLIN_REBOOT_REQUIRED_FILE="$reboot" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq '# TYPE patch_gremlin_reboot_required_since_timestamp_seconds gauge' "$out/patch_gremlin.prom"
+    grep -Fxq 'patch_gremlin_reboot_required_since_timestamp_seconds 1700000000' "$out/patch_gremlin.prom"
+
+    # Future mtime must clamp to 0.
+    future_ts=$(( $(date +%s) + 86400 ))
+    touch -d "@${future_ts}" "$reboot"
+    run env PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        PATCH_GREMLIN_REBOOT_REQUIRED_FILE="$reboot" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_reboot_required_since_timestamp_seconds 0' "$out/patch_gremlin.prom"
+
+    # Symlinked reboot-required must not be followed.
+    ln -sf "$reboot" "$SANDBOX/reboot-link"
+    touch -d '@1700000000' "$reboot"
+    run env PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        PATCH_GREMLIN_REBOOT_REQUIRED_FILE="$SANDBOX/reboot-link" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_reboot_required 0' "$out/patch_gremlin.prom"
+    grep -Fxq 'patch_gremlin_reboot_required_since_timestamp_seconds 0' "$out/patch_gremlin.prom"
+}
+
+@test "prometheus textfile: precheck and proxmox quorum metrics follow strict state parsing" {
+    out="$SANDBOX/textfiles"; mkdir -p "$out" "$PATCH_GREMLIN_STATE_DIR"
+
+    # No precheck file yet -> both metrics omitted.
+    run env PATCH_GREMLIN_STATE_DIR="$PATCH_GREMLIN_STATE_DIR" \
+        PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    refute grep -Fq 'patch_gremlin_precheck_ok' "$out/patch_gremlin.prom"
+    refute grep -Fq 'patch_gremlin_proxmox_quorum' "$out/patch_gremlin.prom"
+
+    # Non-clustered ok -> precheck_ok=1, proxmox_quorum omitted.
+    cat > "$PATCH_GREMLIN_STATE_DIR/precheck" <<'EOF'
+precheck_status=ok
+precheck_reason=ok
+precheck_epoch=1700000000
+quorum_status=na
+quorum_ok=na
+EOF
+    chmod 600 "$PATCH_GREMLIN_STATE_DIR/precheck"
+    run env PATCH_GREMLIN_STATE_DIR="$PATCH_GREMLIN_STATE_DIR" \
+        PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_precheck_ok 1' "$out/patch_gremlin.prom"
+    refute grep -Fq 'patch_gremlin_proxmox_quorum' "$out/patch_gremlin.prom"
+
+    # Clustered quorum lost -> precheck_ok=0 and proxmox_quorum=0.
+    cat > "$PATCH_GREMLIN_STATE_DIR/precheck" <<EOF
+precheck_status=blocked
+precheck_reason=\$(touch $SANDBOX/pwned-precheck)
+precheck_epoch=1700000000
+quorum_status=lost
+quorum_ok=0
+EOF
+    chmod 600 "$PATCH_GREMLIN_STATE_DIR/precheck"
+    run env PATCH_GREMLIN_STATE_DIR="$PATCH_GREMLIN_STATE_DIR" \
+        PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    [ ! -e "$SANDBOX/pwned-precheck" ]
+    grep -Fxq 'patch_gremlin_precheck_ok 0' "$out/patch_gremlin.prom"
+    grep -Fxq 'patch_gremlin_proxmox_quorum 0' "$out/patch_gremlin.prom"
+
+    # World-writable precheck file is ignored.
+    chmod 666 "$PATCH_GREMLIN_STATE_DIR/precheck"
+    run env PATCH_GREMLIN_STATE_DIR="$PATCH_GREMLIN_STATE_DIR" \
+        PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    refute grep -Fq 'patch_gremlin_precheck_ok' "$out/patch_gremlin.prom"
+    refute grep -Fq 'patch_gremlin_proxmox_quorum' "$out/patch_gremlin.prom"
+
+    # Symlinked precheck file is ignored.
+    mv "$PATCH_GREMLIN_STATE_DIR/precheck" "$SANDBOX/precheck-real"
+    chmod 600 "$SANDBOX/precheck-real"
+    ln -s "$SANDBOX/precheck-real" "$PATCH_GREMLIN_STATE_DIR/precheck"
+    run env PATCH_GREMLIN_STATE_DIR="$PATCH_GREMLIN_STATE_DIR" \
+        PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    refute grep -Fq 'patch_gremlin_precheck_ok' "$out/patch_gremlin.prom"
 }

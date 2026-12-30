@@ -98,7 +98,8 @@ rm -f "$(p /etc/systemd/system/apt-daily-upgrade.service.d/patch-gremlin.conf)" 
       "$(p /etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox)" \
       "$(p /etc/apt/apt.conf.d/52patch-gremlin-proxmox)" \
       "$(p /etc/needrestart/conf.d/99zz-patch-gremlin-proxmox.conf)" \
-      "$(p /usr/local/libexec/patch-gremlin-proxmox-lock)"
+      "$(p /usr/local/libexec/patch-gremlin-proxmox-lock)" \
+      "$(p /usr/local/libexec/patch-gremlin-precheck)"
 # Only our own drop-in goes; the directories may hold other admins' files, so
 # they are removed only if they end up empty.
 rm -f "$(p /etc/systemd/system/apt-daily-upgrade.timer.d/patch-gremlin.conf)" \

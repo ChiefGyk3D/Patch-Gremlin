@@ -12,7 +12,16 @@ status. `PATCH_GREMLIN_STATE_STALE_SECONDS` changes that threshold.
 
 It exports the issue #56 metric names, including both
 `patch_gremlin_reboot_required` and the compatibility alias
-`node_reboot_required`. Pending packages are labeled `all`, `security`, and
-`proxmox`; strict parsing of `apt-cache policy` candidate rows supplies the
-origin classification. `patch_gremlin_reboot_required_packages` counts
-nonempty lines in `/var/run/reboot-required.pkgs` when that file exists.
+`node_reboot_required`, plus `patch_gremlin_reboot_required_since_timestamp_seconds`
+(Unix mtime of `/var/run/reboot-required` when it is a regular non-symlink file
+with a valid non-future mtime, or `0` when absent). Pending packages are labeled
+`all`, `security`, and `proxmox`; strict parsing of `apt-cache policy` candidate
+rows supplies the origin classification. `patch_gremlin_reboot_required_packages`
+counts nonempty lines in `/var/run/reboot-required.pkgs` when that file exists.
+
+When `/var/lib/patch-gremlin/precheck` exists and passes strict ownership, mode,
+and non-symlink checks, the collector also exports:
+
+- `patch_gremlin_precheck_ok` (`1` ok, `0` blocked; omitted when absent)
+- `patch_gremlin_proxmox_quorum` (`1` quorate, `0` lost; omitted on non-clustered
+  nodes or when `na`)

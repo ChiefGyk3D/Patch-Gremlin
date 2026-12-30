@@ -333,6 +333,63 @@ count_pending_updates() {
 }
 
 # ---------------------------------------------------------------------------
+# Pre-patch safety check state reader
+# ---------------------------------------------------------------------------
+PRECHECK_MAX_AGE="${PATCH_GREMLIN_PRECHECK_MAX_AGE:-3600}"
+PRECHECK_BLOCKED=false
+PRECHECK_REASON=""
+
+read_precheck_state() {
+    local file="$STATE_DIR/precheck" line key value mode owner expected
+    local status="" reason="" epoch=0 now max_age
+    PRECHECK_BLOCKED=false
+    PRECHECK_REASON=""
+
+    [[ -f "$file" && -r "$file" && ! -L "$file" ]] || return 0
+    mode="$(stat -c '%a' -- "$file" 2>/dev/null)" || return 0
+    owner="$(stat -c '%u' -- "$file" 2>/dev/null)" || return 0
+    expected=0
+    if [[ "$(id -u)" -ne 0 ]]; then
+        expected="$(id -u)"
+    fi
+    if (( (8#$mode & 8#022) != 0 )) || [[ "$owner" != "$expected" ]]; then
+        log "WARNING: ignoring unsafe precheck state file $file"
+        return 0
+    fi
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        [[ "$line" == *=* ]] || continue
+        key="${line%%=*}"
+        value="${line#*=}"
+        case "$key" in
+            precheck_status)
+                if [[ "$value" =~ ^(ok|blocked)$ ]]; then
+                    status="$value"
+                fi
+                ;;
+            precheck_reason)
+                reason="$(printf '%s' "$value" | tr '\r\n\t' '   ' | tr -cd '[:print:]' | cut -c1-256)"
+                ;;
+            precheck_epoch)
+                if [[ "$value" =~ ^[0-9]+$ ]]; then
+                    epoch="$value"
+                fi
+                ;;
+        esac
+    done < "$file"
+
+    max_age="$PRECHECK_MAX_AGE"
+    [[ "$max_age" =~ ^[0-9]+$ ]] || max_age=3600
+    now="$(date +%s)"
+    if [[ "$status" == "blocked" ]] && (( epoch > 0 && epoch <= now + 60 && now - epoch <= max_age )); then
+        PRECHECK_BLOCKED=true
+        PRECHECK_REASON="${reason:-Pre-patch safety check failed}"
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------------------
 # Summary construction - built once, reused by every platform.
 # ---------------------------------------------------------------------------
 build_summary() {
@@ -353,9 +410,12 @@ build_summary() {
     kept_back="$(parse_kept_back "$log_file" "$os_type")"
     HELD_BACK_COUNT="$(printf '%s' "$kept_back" | wc -w | tr -d ' ')"
     error_msg="$(parse_last_error "$log_file" "$os_type")"
+    read_precheck_state
 
     # ---- status ----
-    if [[ -n "$error_msg" ]]; then
+    if [[ "$PRECHECK_BLOCKED" == "true" ]]; then
+        UPDATE_STATUS="error"
+    elif [[ -n "$error_msg" ]]; then
         UPDATE_STATUS="error"
     elif [[ $UPGRADED_COUNT -gt 0 ]]; then
         UPDATE_STATUS="updated"
@@ -370,15 +430,25 @@ build_summary() {
         updated)           UPDATE_SUMMARY="${UPGRADED_COUNT} package(s) updated" ;;
         updates-available) UPDATE_SUMMARY="${PENDING_TOTAL} package(s) available" ;;
         no-updates)        UPDATE_SUMMARY="System is up to date" ;;
-        error)             UPDATE_SUMMARY="Update run reported an error" ;;
+        error)
+            if [[ "$PRECHECK_BLOCKED" == "true" ]]; then
+                UPDATE_SUMMARY="Pre-patch safety check blocked updates"
+            else
+                UPDATE_SUMMARY="Update run reported an error"
+            fi
+            ;;
     esac
 
     # ---- multi-line body ----
     local body=""
+    if [[ "$PRECHECK_BLOCKED" == "true" ]]; then
+        body="❌ Pre-check blocked: ${PRECHECK_REASON}"
+    fi
     if [[ $UPGRADED_COUNT -gt 0 ]]; then
+        [[ -n "$body" ]] && body+=$'\n'
         local shown
         shown="$(printf '%s' "$UPGRADED_NAMES" | tr ' ' '\n' | head -n "$MAX_PACKAGE_NAMES" | paste -sd', ' -)"
-        body="✅ Updates Applied: ${UPGRADED_COUNT} package(s)"$'\n'"   ${shown}"
+        body+="✅ Updates Applied: ${UPGRADED_COUNT} package(s)"$'\n'"   ${shown}"
         if [[ $UPGRADED_COUNT -gt $MAX_PACKAGE_NAMES ]]; then
             body+=" ... and $((UPGRADED_COUNT - MAX_PACKAGE_NAMES)) more"
         fi
@@ -569,57 +639,223 @@ healthcheck_send() {
     NOTIFICATION_SENT=true
 }
 
-pushover_enabled() { [[ "${UPDATE_STATUS:-}" == error && -n "${PUSHOVER_TOKEN:-}" && -n "${PUSHOVER_USER:-}" ]]; }
-pushover_message_encode() {
-    local encoded
-    encoded="$(printf '%s' "$1" | python3 -I -c '
+pushover_effective_user() {
+    if [[ -n "${PUSHOVER_USER:-}" ]]; then
+        printf '%s' "$PUSHOVER_USER"
+    elif [[ -n "${PUSHOVER_USER_KEY:-}" ]]; then
+        printf '%s' "$PUSHOVER_USER_KEY"
+    fi
+}
+
+pushover_is_reboot_required() {
+    if [[ "${REBOOT_REQUIRED:-}" == "1" ]]; then
+        return 0
+    fi
+    local rf="${PATCH_GREMLIN_REBOOT_REQUIRED_FILE:-/var/run/reboot-required}"
+    [[ -f "$rf" && ! -L "$rf" ]]
+}
+
+pushover_should_suppress() {
+    local user mode quiet
+    user="$(pushover_effective_user)"
+    [[ -n "${PUSHOVER_TOKEN:-}" && -n "$user" ]] || return 1
+    mode="${PUSHOVER_MODE:-error-only}"
+    quiet="${PUSHOVER_QUIET_ON_NO_CHANGE:-false}"
+    if [[ "$mode" == "summary" && "${UPDATE_STATUS:-}" == "no-updates" && "$quiet" == "true" ]]; then
+        if ! pushover_is_reboot_required; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+pushover_enabled() {
+    local user mode
+    user="$(pushover_effective_user)"
+    [[ -n "${PUSHOVER_TOKEN:-}" && -n "$user" ]] || return 1
+    mode="${PUSHOVER_MODE:-error-only}"
+    case "$mode" in
+        error-only)
+            [[ "${UPDATE_STATUS:-}" == "error" ]]
+            return
+            ;;
+        summary)
+            if pushover_should_suppress; then
+                return 1
+            fi
+            return 0
+            ;;
+        *)
+            # Invalid mode reaches pushover_send so validation logs and records failure.
+            return 0
+            ;;
+    esac
+}
+
+pushover_effective_priority() {
+    local mode="${PUSHOVER_MODE:-error-only}"
+    if [[ "$mode" == "summary" ]]; then
+        if [[ "${UPDATE_STATUS:-}" == "error" ]]; then
+            if [[ "${PUSHOVER_PRIORITY:-0}" == "2" ]]; then
+                printf '2'
+            else
+                printf '1'
+            fi
+        elif pushover_is_reboot_required || [[ "${UPDATE_STATUS:-}" == "updates-available" ]]; then
+            printf '0'
+        else
+            printf '%s' '-1'
+        fi
+    else
+        printf '%s' "${PUSHOVER_PRIORITY:-0}"
+    fi
+}
+
+pushover_encode_text() {
+    local raw="$1" limit="${2:-1024}" encoded
+    encoded="$(printf '%s' "$raw" | python3 -I -c '
 import sys
 import urllib.parse
 
+limit = int(sys.argv[1])
 text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
 text = "".join(" " if ord(char) < 32 or 127 <= ord(char) <= 159 else char for char in text)
-sys.stdout.write(urllib.parse.quote(text[:1024], safe="-._~"))
-')" || encoded=""
+sys.stdout.write(urllib.parse.quote(text[:limit], safe="-._~"))
+' "$limit")" || encoded=""
     printf '%s' "$encoded"
     return 0
 }
+
+pushover_message_encode() {
+    pushover_encode_text "$1" 1024
+}
+
 pushover_form_body() {
-    local message="${SUMMARY_BODY:-Update run failed}" priority="${PUSHOVER_PRIORITY:-0}"
+    local user message priority
+    user="$(pushover_effective_user)"
+    message="${SUMMARY_BODY:-Update run failed}"
+    priority="$(pushover_effective_priority)"
     printf 'token=%s&user=%s&message=%s&priority=%s' "$(urlencode "$PUSHOVER_TOKEN")" \
-        "$(urlencode "$PUSHOVER_USER")" "$(pushover_message_encode "$message")" "$priority"
-    if [[ "$priority" == 2 ]]; then
+        "$(urlencode "$user")" "$(pushover_message_encode "$message")" "$priority"
+    if [[ "$priority" == "2" ]]; then
         printf '&retry=%s&expire=%s' "${PUSHOVER_RETRY:-60}" "${PUSHOVER_EXPIRE:-3600}"
+    fi
+    if [[ -n "${NOTIFICATION_TITLE:-}" ]]; then
+        printf '&title=%s' "$(pushover_encode_text "$NOTIFICATION_TITLE" 250)"
+    fi
+    if [[ -n "${PUSHOVER_DEVICE:-}" ]]; then
+        printf '&device=%s' "$(urlencode "$PUSHOVER_DEVICE")"
     fi
     return 0
 }
+
 pushover_send() {
-    local tmp cfg response code
-    if [[ ! "${PUSHOVER_PRIORITY:-0}" =~ ^(0|2)$ ]] ||
-       { [[ "${PUSHOVER_PRIORITY:-0}" == 2 ]] && [[ ! "${PUSHOVER_RETRY:-}" =~ ^[1-9][0-9]*$ || ! "${PUSHOVER_EXPIRE:-}" =~ ^[1-9][0-9]*$ ]]; }; then
+    local tmp cfg response code mode quiet configured_priority effective_priority
+    mode="${PUSHOVER_MODE:-error-only}"
+    quiet="${PUSHOVER_QUIET_ON_NO_CHANGE:-false}"
+    configured_priority="${PUSHOVER_PRIORITY:-0}"
+    if [[ ! "$mode" =~ ^(error-only|summary)$ ]]; then
+        log "WARNING: invalid Pushover mode '$mode' (must be error-only or summary)"
+        record_result Pushover false
+        return
+    fi
+    if [[ ! "$quiet" =~ ^(true|false)$ ]]; then
+        log "WARNING: invalid PUSHOVER_QUIET_ON_NO_CHANGE value '$quiet'"
+        record_result Pushover false
+        return
+    fi
+    if [[ -n "${PUSHOVER_DEVICE:-}" && ! "${PUSHOVER_DEVICE}" =~ ^[A-Za-z0-9_-]{1,25}$ ]]; then
+        log "WARNING: invalid PUSHOVER_DEVICE value"
+        record_result Pushover false
+        return
+    fi
+    if [[ ! "$configured_priority" =~ ^(0|1|2)$ ]]; then
         log "WARNING: invalid Pushover priority/retry/expire settings"
         record_result Pushover false
         return
     fi
-    make_temp; tmp="$MAKE_TEMP_RESULT"; pushover_form_body > "$tmp"
-    make_curl_config 'https://api.pushover.net/1/messages.json'; cfg="$MAKE_TEMP_RESULT"
-    [[ "$DRY_RUN" == true ]] && { log "DRY_RUN: would send notification to Pushover"; return; }
+    effective_priority="$(pushover_effective_priority)"
+    if [[ "$configured_priority" == "2" || "$effective_priority" == "2" ]]; then
+        if [[ ! "${PUSHOVER_RETRY:-}" =~ ^[1-9][0-9]*$ || ! "${PUSHOVER_EXPIRE:-}" =~ ^[1-9][0-9]*$ ]]; then
+            log "WARNING: invalid Pushover priority/retry/expire settings"
+            record_result Pushover false
+            return
+        fi
+    fi
+    make_temp
+    tmp="$MAKE_TEMP_RESULT"
+    chmod 600 "$tmp"
+    pushover_form_body > "$tmp"
+    make_curl_config 'https://api.pushover.net/1/messages.json'
+    cfg="$MAKE_TEMP_RESULT"
+    if [[ "$DRY_RUN" == true ]]; then
+        log "DRY_RUN: would send notification to Pushover"
+        return
+    fi
     response="$(curl -sS -w '\n%{http_code}' --proto '=https' --tlsv1.2 --max-time 15 \
         -H 'Content-Type: application/x-www-form-urlencoded' --data-binary @"$tmp" -K "$cfg" 2>/dev/null || printf '\n000')"
     code="$(printf '%s' "$response" | tail -n1 | tr -cd 0-9)"
-    if [[ "${code:-0}" -ge 200 && "${code:-0}" -lt 300 ]]; then record_result Pushover true
-    else log "WARNING: Pushover delivery failed (HTTP ${code:-0}); not retrying"; record_result Pushover false; fi
+    if [[ "${code:-0}" -ge 200 && "${code:-0}" -lt 300 ]]; then
+        record_result Pushover true
+    else
+        log "WARNING: Pushover delivery failed (HTTP ${code:-0}); not retrying"
+        record_result Pushover false
+    fi
 }
 
-backend_healthcheck() { healthcheck_enabled && healthcheck_send || true; }
-backend_discord() { [[ -n "${DISCORD_WEBHOOK:-}" ]] && notify_discord "$DISCORD_WEBHOOK" || true; }
-backend_slack() { [[ -n "${SLACK_WEBHOOK:-}" ]] && notify_slack "$SLACK_WEBHOOK" || true; }
-backend_teams() { [[ -n "${TEAMS_WEBHOOK:-}" ]] && notify_teams "$TEAMS_WEBHOOK" || true; }
-backend_ntfy() { [[ -n "${NTFY_URL:-}" ]] && notify_ntfy "$NTFY_URL" || true; }
-backend_gotify() { [[ -n "${GOTIFY_URL:-}" ]] && notify_gotify "$GOTIFY_URL" || true; }
-backend_webhook() { [[ -n "${GENERIC_WEBHOOK_URL:-}" ]] && notify_webhook_generic "$GENERIC_WEBHOOK_URL" || true; }
-backend_matrix_webhook() { [[ "${MATRIX_MODE:-none}" == webhook ]] && notify_matrix_webhook "$MATRIX_WEBHOOK" || true; }
-backend_matrix_api() { [[ "${MATRIX_MODE:-none}" == api ]] && notify_matrix_api || true; }
-backend_pushover() { pushover_enabled && pushover_send || true; }
+backend_healthcheck() {
+    if healthcheck_enabled; then
+        healthcheck_send || true
+    fi
+}
+backend_discord() {
+    if [[ -n "${DISCORD_WEBHOOK:-}" ]]; then
+        notify_discord "$DISCORD_WEBHOOK" || true
+    fi
+}
+backend_slack() {
+    if [[ -n "${SLACK_WEBHOOK:-}" ]]; then
+        notify_slack "$SLACK_WEBHOOK" || true
+    fi
+}
+backend_teams() {
+    if [[ -n "${TEAMS_WEBHOOK:-}" ]]; then
+        notify_teams "$TEAMS_WEBHOOK" || true
+    fi
+}
+backend_ntfy() {
+    if [[ -n "${NTFY_URL:-}" ]]; then
+        notify_ntfy "$NTFY_URL" || true
+    fi
+}
+backend_gotify() {
+    if [[ -n "${GOTIFY_URL:-}" ]]; then
+        notify_gotify "$GOTIFY_URL" || true
+    fi
+}
+backend_webhook() {
+    if [[ -n "${GENERIC_WEBHOOK_URL:-}" ]]; then
+        notify_webhook_generic "$GENERIC_WEBHOOK_URL" || true
+    fi
+}
+backend_matrix_webhook() {
+    if [[ "${MATRIX_MODE:-none}" == webhook ]]; then
+        notify_matrix_webhook "$MATRIX_WEBHOOK" || true
+    fi
+}
+backend_matrix_api() {
+    if [[ "${MATRIX_MODE:-none}" == api ]]; then
+        notify_matrix_api || true
+    fi
+}
+backend_pushover() {
+    if pushover_should_suppress; then
+        log "INFO: Pushover quiet-on-no-change suppressed routine no-updates summary"
+        NOTIFICATION_SUPPRESSED=true
+    elif pushover_enabled; then
+        pushover_send || true
+    fi
+}
 
 register_backend backend_healthcheck
 register_backend backend_discord
@@ -1036,7 +1272,8 @@ load_secrets() {
     for key in SECRET_MODE DISCORD_WEBHOOK TEAMS_WEBHOOK SLACK_WEBHOOK \
         MATRIX_WEBHOOK MATRIX_HOMESERVER MATRIX_USERNAME MATRIX_PASSWORD MATRIX_ROOM_ID MATRIX_ACCESS_TOKEN \
         NTFY_URL NTFY_TOPIC NTFY_TOKEN NTFY_PRIORITY GOTIFY_URL GOTIFY_TOKEN GOTIFY_PRIORITY GENERIC_WEBHOOK_URL \
-        HEALTHCHECK_PING_URL PUSHOVER_TOKEN PUSHOVER_USER PUSHOVER_PRIORITY PUSHOVER_RETRY PUSHOVER_EXPIRE; do
+        HEALTHCHECK_PING_URL PUSHOVER_TOKEN PUSHOVER_USER PUSHOVER_USER_KEY PUSHOVER_MODE \
+        PUSHOVER_QUIET_ON_NO_CHANGE PUSHOVER_DEVICE PUSHOVER_PRIORITY PUSHOVER_RETRY PUSHOVER_EXPIRE; do
         [[ -v "$key" ]] && env_values["$key"]="${!key}"
     done
     # All notification variables start empty so `set -u` can never fire on them.
@@ -1046,7 +1283,8 @@ load_secrets() {
     NTFY_URL=""; NTFY_TOPIC=""; NTFY_TOKEN=""; NTFY_PRIORITY=3
     GOTIFY_URL=""; GOTIFY_TOKEN=""; GOTIFY_PRIORITY=5
     GENERIC_WEBHOOK_URL=""
-    HEALTHCHECK_PING_URL=""; PUSHOVER_TOKEN=""; PUSHOVER_USER=""
+    HEALTHCHECK_PING_URL=""; PUSHOVER_TOKEN=""; PUSHOVER_USER=""; PUSHOVER_USER_KEY=""
+    PUSHOVER_MODE="error-only"; PUSHOVER_QUIET_ON_NO_CHANGE="false"; PUSHOVER_DEVICE=""
     PUSHOVER_PRIORITY=0; PUSHOVER_RETRY=60; PUSHOVER_EXPIRE=3600
 
     # Read the root-only environment file directly so that running the script
@@ -1067,9 +1305,18 @@ load_secrets() {
             [[ -z "$line" || "$line" == \#* || "$line" != *=* ]] && continue
             key="${line%%=*}"; value="${line#*=}"
             if [[ "$value" =~ ^\"(.*)\"$ || "$value" =~ ^\'(.*)\'$ ]]; then value="${BASH_REMATCH[1]}"; fi
-            [[ "$key" =~ ^(SECRET_MODE|DOPPLER_TOKEN|DOPPLER_[A-Z_]+_SECRET)$ ]] || continue
+            [[ "$key" =~ ^(SECRET_MODE|DOPPLER_TOKEN|DOPPLER_[A-Z_]+_SECRET|PUSHOVER_MODE|PUSHOVER_QUIET_ON_NO_CHANGE|PUSHOVER_DEVICE|PUSHOVER_PRIORITY|PUSHOVER_RETRY|PUSHOVER_EXPIRE)$ ]] || continue
             # Only fill in what the environment has not already provided.
-            [[ -n "${!key:-}" ]] || printf -v "$key" '%s' "$value"
+            case "$key" in
+                DOPPLER_TOKEN|DOPPLER_*_SECRET)
+                    [[ -n "${!key:-}" ]] || printf -v "$key" '%s' "$value"
+                    ;;
+                *)
+                    if [[ ! -v "env_values[$key]" ]]; then
+                        printf -v "$key" '%s' "$value"
+                    fi
+                    ;;
+            esac
         done < "$ENV_FILE"
         # An inherited allexport would have re-exported the assignment above.
         if [[ -n "${DOPPLER_TOKEN+x}" ]]; then export -n DOPPLER_TOKEN; fi
@@ -1084,7 +1331,7 @@ load_secrets() {
 
     if [[ -f "$SECRETS_FILE" ]] && file_is_safe "$SECRETS_FILE"; then
         parse_kv_file "$SECRETS_FILE" \
-            '^(SECRET_MODE|DISCORD_WEBHOOK|SLACK_WEBHOOK|TEAMS_WEBHOOK|MATRIX_WEBHOOK|MATRIX_HOMESERVER|MATRIX_USERNAME|MATRIX_PASSWORD|MATRIX_ACCESS_TOKEN|MATRIX_ROOM_ID|NTFY_URL|NTFY_TOPIC|NTFY_TOKEN|NTFY_PRIORITY|GOTIFY_URL|GOTIFY_TOKEN|GOTIFY_PRIORITY|GENERIC_WEBHOOK_URL|HEALTHCHECK_PING_URL|PUSHOVER_TOKEN|PUSHOVER_USER|PUSHOVER_PRIORITY|PUSHOVER_RETRY|PUSHOVER_EXPIRE)$'
+            '^(SECRET_MODE|DISCORD_WEBHOOK|SLACK_WEBHOOK|TEAMS_WEBHOOK|MATRIX_WEBHOOK|MATRIX_HOMESERVER|MATRIX_USERNAME|MATRIX_PASSWORD|MATRIX_ACCESS_TOKEN|MATRIX_ROOM_ID|NTFY_URL|NTFY_TOPIC|NTFY_TOKEN|NTFY_PRIORITY|GOTIFY_URL|GOTIFY_TOKEN|GOTIFY_PRIORITY|GENERIC_WEBHOOK_URL|HEALTHCHECK_PING_URL|PUSHOVER_TOKEN|PUSHOVER_USER|PUSHOVER_USER_KEY|PUSHOVER_MODE|PUSHOVER_QUIET_ON_NO_CHANGE|PUSHOVER_DEVICE|PUSHOVER_PRIORITY|PUSHOVER_RETRY|PUSHOVER_EXPIRE)$'
         SECRET_MODE="local"
     fi
 
@@ -1092,6 +1339,9 @@ load_secrets() {
     for key in "${!env_values[@]}"; do
         printf -v "$key" '%s' "${env_values[$key]}"
     done
+    if [[ -z "$PUSHOVER_USER" && -n "$PUSHOVER_USER_KEY" ]]; then
+        PUSHOVER_USER="$PUSHOVER_USER_KEY"
+    fi
     if [[ -z "${SECRET_MODE:-}" ]] && [[ -n "$DISCORD_WEBHOOK$TEAMS_WEBHOOK$SLACK_WEBHOOK$MATRIX_WEBHOOK$MATRIX_HOMESERVER$NTFY_URL$GOTIFY_URL$GENERIC_WEBHOOK_URL$HEALTHCHECK_PING_URL$PUSHOVER_TOKEN" ]]; then
         SECRET_MODE="local"
     fi
@@ -1137,6 +1387,9 @@ load_secrets() {
     HEALTHCHECK_PING_URL="$(doppler_get "${DOPPLER_HEALTHCHECK_SECRET:-UPDATE_NOTIFIER_HEALTHCHECK_PING_URL}")"
     PUSHOVER_TOKEN="$(doppler_get "${DOPPLER_PUSHOVER_TOKEN_SECRET:-UPDATE_NOTIFIER_PUSHOVER_TOKEN}")"
     PUSHOVER_USER="$(doppler_get "${DOPPLER_PUSHOVER_USER_SECRET:-UPDATE_NOTIFIER_PUSHOVER_USER}")"
+    if [[ -z "$PUSHOVER_DEVICE" ]]; then
+        PUSHOVER_DEVICE="$(doppler_get "${DOPPLER_PUSHOVER_DEVICE_SECRET:-UPDATE_NOTIFIER_PUSHOVER_DEVICE}")"
+    fi
     return 0
 }
 
@@ -1159,7 +1412,8 @@ write_state() {
         previous_success="${previous_success:-0}"
     fi
     [[ "$UPDATE_STATUS" == updated || "$UPDATE_STATUS" == no-updates ]] && previous_success="$now"
-    [[ -e "${PATCH_GREMLIN_REBOOT_REQUIRED_FILE:-/var/run/reboot-required}" ]] && reboot=1
+    local rf="${PATCH_GREMLIN_REBOOT_REQUIRED_FILE:-/var/run/reboot-required}"
+    [[ -f "$rf" && ! -L "$rf" ]] && reboot=1
     mkdir -p "$STATE_DIR" 2>/dev/null || return 0
     cat > "$STATE_DIR/state" 2>/dev/null <<EOF || true
 last_run_epoch=$now
@@ -1291,6 +1545,12 @@ main() {
 
     build_summary "$snapshot" "$OS_TYPE"
 
+    REBOOT_REQUIRED=0
+    local reboot_file="${PATCH_GREMLIN_REBOOT_REQUIRED_FILE:-/var/run/reboot-required}"
+    if [[ -f "$reboot_file" && ! -L "$reboot_file" ]]; then
+        REBOOT_REQUIRED=1
+    fi
+
     if [[ "$NOTIFY_ON" == "changes" && "$UPDATE_STATUS" == "no-updates" ]]; then
         log "INFO: nothing changed and NOTIFY_ON=changes, skipping notification"
         NOTIFICATION_SENT=true
@@ -1321,6 +1581,7 @@ main() {
     log "INFO: os=$OS_TYPE status=$UPDATE_STATUS summary=$UPDATE_SUMMARY"
 
     NOTIFICATION_SENT=false
+    NOTIFICATION_SUPPRESSED=false
     ERRORS=""
 
     dispatch_backends
@@ -1328,7 +1589,6 @@ main() {
     [[ "$DRY_RUN" == "true" ]] || write_state
     RUN_DURATION=$(( $(date +%s) - RUN_STARTED ))
     HELD_BACK_COUNT="${HELD_BACK_COUNT:-0}"
-    REBOOT_REQUIRED=0; [[ -e "${PATCH_GREMLIN_REBOOT_REQUIRED_FILE:-/var/run/reboot-required}" ]] && REBOOT_REQUIRED=1
     write_event
     if healthcheck_enabled; then
         if [[ "$UPDATE_STATUS" == error ]]; then healthcheck_ping fail "${SUMMARY_BODY:-update run failed}" || true
@@ -1343,6 +1603,10 @@ main() {
     if [[ "$NOTIFICATION_SENT" == "true" ]]; then
         [[ -n "$ERRORS" ]] && log "WARNING: some platforms failed: ${ERRORS%; }"
         log "SUCCESS: Notification delivery complete"
+        exit 0
+    fi
+    if [[ "$NOTIFICATION_SUPPRESSED" == "true" && -z "$ERRORS" ]]; then
+        log "SUCCESS: Routine notification suppressed by configuration"
         exit 0
     fi
     log "ERROR: All notification attempts failed"

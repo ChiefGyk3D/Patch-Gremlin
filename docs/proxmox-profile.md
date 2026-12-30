@@ -1,21 +1,31 @@
 # Proxmox profile
 
-The opt-in Proxmox profile configures Patch Gremlin as the Debian security
-update and notification layer on a Proxmox VE node.
+The Proxmox profile configures Patch Gremlin as the Debian security update,
+pre-patch safety check, and host telemetry layer on a Proxmox VE node.
 
 ```bash
 sudo ./setup-unattended-upgrades.sh --profile proxmox
 ```
 
+Setup auto-detects Proxmox VE hosts whenever `/usr/bin/pveversion` is
+executable or `pve-manager` is installed (checked via `dpkg-query`). When
+`--profile` is omitted on a detected Proxmox host, setup automatically selects
+`--profile proxmox`. Passing `--profile default` on a detected Proxmox host
+fails closed unless `PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true` is explicitly
+set in the environment.
+
 The profile writes `/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox`. It does not
-replace the packaged `/etc/apt/apt.conf.d/50unattended-upgrades` conffile. The
+replace the packaged `/etc/apt/apt.conf.d/50unattended-upgrades` conffile and
+never deletes or modifies `/etc/apt/apt.conf.d/52pve-autodeploy-unattended`. The
 final drop-in clears earlier origin lists, permits only the two explicit Debian
-security origin patterns, and explicitly disables unauthenticated packages. It
-also disables automatic reboot, automatic dependency removal, and unused
-kernel package removal. Setup uses `apt-config dump` as the source of the
-effective policy and fails if `Allowed-Origins` contains any entry or if
-`Origins-Pattern` differs from those two patterns. This includes fragments
-whose names end in `.conf`.
+security origin patterns, adds a defense-in-depth `Unattended-Upgrade::Package-Blacklist`
+(`pve-*`, `proxmox-*`, `libpve-*`, `corosync*`, `ceph*`, `qemu-*`, and `zfs*`),
+and explicitly disables unauthenticated packages. It also disables automatic
+reboot, automatic dependency removal, and unused kernel package removal. Setup
+uses `apt-config dump` as the source of the effective policy and fails if
+`Allowed-Origins` contains any entry, if `Origins-Pattern` differs from those
+two patterns, or if any required `Package-Blacklist` pattern is missing. This
+includes fragments whose names end in `.conf`.
 
 ## Scope and update policy
 
@@ -72,11 +82,38 @@ excludes `corosync`, `pve-cluster`, `pveproxy`, `pvedaemon`, and `pvestatd` from
 automatic restart selection. Package maintainer scripts remain outside
 needrestart's control, so operators must still review package behavior.
 
-## Reboot policy and metrics
+## Pre-patch safety checks
 
-Reboots remain manual. The Prometheus textfile collector reads
-`/var/run/reboot-required` and `/var/run/reboot-required.pkgs`; it never creates
-or removes either file. It exports:
+`apt-daily-upgrade.service` runs `/usr/local/libexec/patch-gremlin-precheck`
+through `ExecStartPre=` before `unattended-upgrades` applies packages:
+
+- Verifies free space on `/` (default `PATCH_GREMLIN_MIN_ROOT_MIB=2048`, 2 GiB)
+  and `/boot` when present (default `PATCH_GREMLIN_MIN_BOOT_MIB=200`, 200 MiB).
+- Runs `dpkg --audit` and fails closed on any non-zero exit or non-empty output.
+- On clustered Proxmox nodes (when `/etc/pve/corosync.conf` or
+  `/etc/corosync/corosync.conf` exists), runs `pvecm status` and requires
+  `Quorate: Yes`.
+
+The check atomically writes `/var/lib/patch-gremlin/precheck` (mode `0600`,
+symlink-safe) with `precheck_status=ok|blocked`, `precheck_reason=...`,
+`precheck_epoch=...`, `quorum_status=ok|lost|na`, and `quorum_ok=1|0|na`. If any
+check fails, the precheck triggers `update-notifier.service` so the notifier
+reports `UPDATE_STATUS=error` with the exact block reason (for immediate
+Pushover high-priority and Healthchecks `/fail` alerting) and exits non-zero so
+`apt-daily-upgrade.service` aborts cleanly without risking a broken initramfs or
+an unbootable hypervisor.
+
+## Reboot policy, metrics, and multi-node clusters
+
+Reboots remain manual. On multi-node Proxmox VE clusters, do not install
+Pushover or Doppler credentials on hypervisors. Instead, enable the canonical
+Prometheus textfile collector (`monitoring/prometheus-textfile.sh` via
+`ENABLE_PROMETHEUS=true`) on each node and let central Alertmanager scrape those
+metrics and send one batched cluster digest.
+
+The Prometheus textfile collector reads `/var/run/reboot-required`,
+`/var/run/reboot-required.pkgs`, and `/var/lib/patch-gremlin/precheck`; it never
+creates or removes any of those files. It exports:
 
 - `patch_gremlin_pending_packages{kind="all"}`
 - `patch_gremlin_pending_packages{kind="security"}`
@@ -84,7 +121,10 @@ or removes either file. It exports:
 - `patch_gremlin_held_back_packages`
 - `patch_gremlin_reboot_required`
 - `node_reboot_required`
+- `patch_gremlin_reboot_required_since_timestamp_seconds`
 - `patch_gremlin_reboot_required_packages`
+- `patch_gremlin_precheck_ok` (emitted once a precheck state file exists)
+- `patch_gremlin_proxmox_quorum` (emitted on clustered nodes; omitted when `na`)
 
 Repository classification comes from strict parsing of `apt-cache policy`
 candidate rows. Package names and policy text are never evaluated as shell
@@ -95,7 +135,7 @@ input.
 Review the effective unattended-upgrades policy and timer:
 
 ```bash
-sudo apt-config dump | grep -E 'Unattended-Upgrade::(Allowed-Origins|Origins-Pattern|Automatic-Reboot|Remove-Unused)|APT::Get::AllowUnauthenticated'
+sudo apt-config dump | grep -E 'Unattended-Upgrade::(Allowed-Origins|Origins-Pattern|Package-Blacklist|Automatic-Reboot|Remove-Unused)|APT::Get::AllowUnauthenticated'
 systemctl cat apt-daily-upgrade.timer
 systemctl cat apt-daily-upgrade.service
 systemctl list-timers apt-daily-upgrade.timer
@@ -105,7 +145,7 @@ Verify the collector output after enabling the Prometheus backend:
 
 ```bash
 sudo systemctl start patch-gremlin-prometheus.service
-sudo grep -E 'pending_packages|held_back|reboot_required' \
+sudo grep -E 'pending_packages|held_back|reboot_required|precheck_ok|proxmox_quorum' \
   /var/lib/node_exporter/textfile_collector/patch_gremlin.prom
 ```
 

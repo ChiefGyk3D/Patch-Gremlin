@@ -116,8 +116,11 @@ All new backends are off by default and require explicit opt-in:
 
 - [Health-check ping](docs/health-check-backend.md) provides independent
   start, success, and failure dead-man pings.
-- [Pushover](docs/pushover-backend.md) provides break-glass delivery for run
-  errors only.
+- [Pushover](docs/pushover-backend.md) supports both break-glass `error-only`
+  delivery (default) and `summary` mode (`PUSHOVER_MODE=summary`) with priority
+  mapping (`-1` quiet, `0` normal, `1` high on errors, or `2` emergency),
+  `PUSHOVER_QUIET_ON_NO_CHANGE`, optional `PUSHOVER_DEVICE`, and the
+  `PUSHOVER_USER_KEY` alias.
 - [Prometheus textfile output](docs/prometheus-backend.md) is produced by a
   separate timer and never invokes the notifier.
 - [SIEM JSONL events](docs/siem-events-backend.md) provide a stable schema,
@@ -198,6 +201,9 @@ sudo -E env \
 | `ENABLE_EVENTS` | `true`, `false` | `false` |
 | `EVENTS_FILE` | absolute path | `/var/log/patch-gremlin/events.jsonl` |
 | `EVENTS_MAX_BYTES` | positive integer | `1048576` |
+| `PUSHOVER_MODE` | `error-only`, `summary` | `error-only` |
+| `PUSHOVER_QUIET_ON_NO_CHANGE` | `true`, `false` | `false` |
+| `PUSHOVER_DEVICE` | `[A-Za-z0-9_-]{1,25}` | unset |
 | `SECRET_MODE` | `doppler`, `local` | prompt |
 | `DOPPLER_TOKEN` | `dp.st.…` | required for Doppler |
 
@@ -211,16 +217,36 @@ All values are validated **before** anything is written, so a malformed
 
 ### Proxmox profile
 
-Use `--profile proxmox` to apply Debian security updates without automatically
-installing Proxmox repository packages, rebooting the node, or removing old
-kernels and unused dependencies. The profile uses a late APT drop-in and
-preserves the packaged `50unattended-upgrades` conffile.
+Setup auto-detects Proxmox VE hosts via `/usr/bin/pveversion` or `dpkg-query`
+and automatically selects `--profile proxmox` when `--profile` is omitted
+(passing `--profile default` on a Proxmox host fails closed unless
+`PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true` is set). The profile applies
+Debian security updates without installing Proxmox repository packages (enforced
+both via Debian-Security-only `Origins-Pattern` and a defense-in-depth
+`Unattended-Upgrade::Package-Blacklist` for `pve-*`, `proxmox-*`, `libpve-*`,
+`corosync*`, `ceph*`, `qemu-*`, and `zfs*`), rebooting the node, or removing old
+kernels and unused dependencies. It uses a late APT drop-in and preserves both
+`50unattended-upgrades` and `52pve-autodeploy-unattended`.
+
+Before `unattended-upgrades` runs on Debian/Proxmox hosts,
+`/usr/local/libexec/patch-gremlin-precheck` verifies free space on `/` and
+`/boot`, checks `dpkg --audit`, and checks `pvecm status` (`Quorate: Yes`) on
+clustered Proxmox nodes. On any failure, it aborts the upgrade cleanly and
+triggers an immediate error notification.
+
+For multi-node Proxmox clusters, do not install Pushover or Doppler tokens on
+hypervisors. Export Prometheus textfile metrics via
+`monitoring/prometheus-textfile.sh` (`patch_gremlin_pending_packages{kind="proxmox"}`,
+`patch_gremlin_reboot_required`,
+`patch_gremlin_reboot_required_since_timestamp_seconds`,
+`patch_gremlin_proxmox_quorum`, `patch_gremlin_precheck_ok`) and let central
+Alertmanager send one batched cluster digest.
 
 For cluster scheduling, pass both `--stagger-minutes N` and
 `--stagger-index I`. `N` must be at least 60 and `I` is zero-based. Proxmox
 package updates remain manual through the rolling updater, one node at a time.
 See the [Proxmox profile guide](docs/proxmox-profile.md) for policy details,
-reboot behavior, metrics, and verification commands.
+pre-patch safety checks, reboot behavior, metrics, and verification commands.
 
 ### When Notifications Fire
 

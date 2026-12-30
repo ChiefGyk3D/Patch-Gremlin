@@ -919,3 +919,149 @@ default_rhel_install() {
     [ ! -e "$ROOTDIR/etc/systemd/system/dnf5-automatic.service.d/patch-gremlin.conf" ]
     [ ! -e "$ROOTDIR/etc/systemd/system/dnf5-automatic.timer.d" ]
 }
+
+# --------------------------------------------------------------------------
+# Issue #82: Proxmox auto-detection, Package-Blacklist, 52pve preservation,
+# precheck wiring, and Pushover summary setup
+# --------------------------------------------------------------------------
+
+@test "setup: auto-detects Proxmox via pveversion binary and selects proxmox profile" {
+    fake_pve="$SANDBOX/pveversion"
+    printf '#!/bin/bash\necho "pve-manager/8.3.0"\n' > "$fake_pve"
+    chmod +x "$fake_pve"
+
+    install_debian PATCH_GREMLIN_PVE_VERSION_BIN="$fake_pve" \
+        UPDATE_TYPE=all UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=true \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Detected Proxmox VE host; automatically selecting --profile proxmox"* ]]
+    [ -f "$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox" ]
+    grep -Fxq 'Unattended-Upgrade::Automatic-Reboot "false";' "$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox"
+}
+
+@test "setup: auto-detects Proxmox via dpkg-query when pve-manager is installed" {
+    fake_dq="$SANDBOX/dpkg-query"
+    printf '#!/bin/bash\necho "install ok installed"\n' > "$fake_dq"
+    chmod +x "$fake_dq"
+
+    install_debian PATCH_GREMLIN_DPKG_QUERY_BIN="$fake_dq" \
+        UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"automatically selecting --profile proxmox"* ]]
+    [ -f "$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox" ]
+}
+
+@test "setup: explicit --profile default on Proxmox fails closed unless override env is set" {
+    fake_pve="$SANDBOX/pveversion"
+    printf '#!/bin/bash\necho "pve-manager/8.3.0"\n' > "$fake_pve"
+    chmod +x "$fake_pve"
+
+    run env PATH="$HELPERS:$PATH" PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_OS_TYPE=debian PATCH_GREMLIN_PVE_VERSION_BIN="$fake_pve" \
+        UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --non-interactive --profile default
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true"* ]]
+    [ ! -e "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
+
+    run env PATH="$HELPERS:$PATH" PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_OS_TYPE=debian PATCH_GREMLIN_PVE_VERSION_BIN="$fake_pve" \
+        PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true \
+        UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --non-interactive --profile default
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true"* ]]
+    [ -f "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
+}
+
+@test "setup: proxmox profile writes defense-in-depth Package-Blacklist and preserves 52pve-autodeploy-unattended" {
+    mkdir -p "$ROOTDIR/etc/apt/apt.conf.d"
+    pve_auto="$ROOTDIR/etc/apt/apt.conf.d/52pve-autodeploy-unattended"
+    cat > "$pve_auto" <<'EOF'
+// Managed by pve-autodeploy - do not modify
+Unattended-Upgrade::Allowed-Origins {
+        "${distro_id}:${distro_codename}-security";
+};
+Unattended-Upgrade::Package-Blacklist {
+        "custom-local-pkg";
+};
+Unattended-Upgrade::Automatic-Reboot "true";
+EOF
+    before_sha="$(sha256sum "$pve_auto")"
+
+    run env PATH="$HELPERS:$PATH" PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_OS_TYPE=debian UPDATE_TYPE=security UPDATE_SCHEDULE=daily \
+        UPDATE_TIME=02:30 SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --non-interactive --profile proxmox
+    [ "$status" -eq 0 ]
+    [ "$(sha256sum "$pve_auto")" = "$before_sha" ]
+
+    config="$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox"
+    for pattern in 'pve-*' 'proxmox-*' 'libpve-*' 'corosync*' 'ceph*' 'qemu-*' 'zfs*'; do
+        grep -Fq "\"${pattern}\";" "$config"
+    done
+
+    # A later fragment clearing Package-Blacklist must fail policy verification.
+    cat > "$ROOTDIR/etc/apt/apt.conf.d/99zzz-clear-blacklist" <<'EOF'
+#clear Unattended-Upgrade::Package-Blacklist;
+EOF
+    run env PATH="$HELPERS:$PATH" PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_OS_TYPE=debian UPDATE_TYPE=security UPDATE_SCHEDULE=daily \
+        UPDATE_TIME=02:30 SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --non-interactive --profile proxmox
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Package-Blacklist is missing"* ]]
+}
+
+@test "setup: installs patch-gremlin-precheck and wires ExecStartPre on Debian and Proxmox" {
+    default_install
+    [ "$status" -eq 0 ]
+    [ -x "$ROOTDIR/usr/local/libexec/patch-gremlin-precheck" ]
+    grep -Fxq 'ExecStartPre=/usr/local/libexec/patch-gremlin-precheck' \
+        "$ROOTDIR/etc/systemd/system/apt-daily-upgrade.service.d/patch-gremlin.conf"
+
+    proxmox_root="$(mktemp -d "$BATS_TEST_TMPDIR/proxmox-precheck.XXXXXX")"
+    run env PATH="$HELPERS:$PATH" PATCH_GREMLIN_ROOT="$proxmox_root" \
+        PATCH_GREMLIN_OS_TYPE=debian UPDATE_TYPE=security UPDATE_SCHEDULE=daily \
+        UPDATE_TIME=02:30 SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --non-interactive --profile proxmox
+    [ "$status" -eq 0 ]
+    [ -x "$proxmox_root/usr/local/libexec/patch-gremlin-precheck" ]
+    drop_in="$proxmox_root/etc/systemd/system/apt-daily-upgrade.service.d/patch-gremlin.conf"
+    grep -Fxq 'ExecCondition=/usr/local/libexec/patch-gremlin-proxmox-lock acquire' "$drop_in"
+    grep -Fxq 'ExecStartPre=/usr/local/libexec/patch-gremlin-precheck' "$drop_in"
+    grep -Fxq 'ExecStopPost=/usr/local/libexec/patch-gremlin-proxmox-lock release' "$drop_in"
+    grep -Fxq 'ExecStartPost=-/usr/bin/systemctl start --no-block update-notifier.service' "$drop_in"
+}
+
+@test "setup: Pushover summary mode, quiet-on-no-change, device, and user-key alias" {
+    default_install LOCAL_DISCORD_WEBHOOK= LOCAL_PUSHOVER_TOKEN=tok123 \
+        LOCAL_PUSHOVER_USER_KEY=usr456 PUSHOVER_MODE=summary \
+        PUSHOVER_QUIET_ON_NO_CHANGE=true PUSHOVER_DEVICE=phone_1
+    [ "$status" -eq 0 ]
+    secrets="$ROOTDIR/etc/update-notifier/secrets.conf"
+    grep -Fxq 'PUSHOVER_USER="usr456"' "$secrets"
+    grep -Fxq 'PUSHOVER_MODE="summary"' "$secrets"
+    grep -Fxq 'PUSHOVER_QUIET_ON_NO_CHANGE="true"' "$secrets"
+    grep -Fxq 'PUSHOVER_DEVICE="phone_1"' "$secrets"
+
+    default_install LOCAL_DISCORD_WEBHOOK= LOCAL_PUSHOVER_TOKEN=tok123 \
+        LOCAL_PUSHOVER_USER=usr456 PUSHOVER_MODE=invalid
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"PUSHOVER_MODE"* ]]
+
+    default_install LOCAL_DISCORD_WEBHOOK= LOCAL_PUSHOVER_TOKEN=tok123 \
+        LOCAL_PUSHOVER_USER=usr456 PUSHOVER_DEVICE='bad&device'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"PUSHOVER_DEVICE"* ]]
+}

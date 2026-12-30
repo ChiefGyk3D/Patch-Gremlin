@@ -9,7 +9,7 @@ prev=""
 cfg=""
 for a in "$@"; do
   case "$prev" in
-    -d) payload="$a" ;;
+    -d|--data-binary) payload="$a" ;;
     -K) cfg="$a" ;;
   esac
   case "$a" in

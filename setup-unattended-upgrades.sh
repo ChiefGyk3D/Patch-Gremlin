@@ -25,6 +25,7 @@ SKIP_PACKAGE_INSTALL="${PATCH_GREMLIN_SKIP_PACKAGE_INSTALL:-false}"
 
 NON_INTERACTIVE="${PATCH_GREMLIN_NON_INTERACTIVE:-false}"
 PROFILE="default"
+PROFILE_EXPLICIT=false
 STAGGER_MINUTES=""
 STAGGER_INDEX=""
 
@@ -122,7 +123,13 @@ Local-mode secrets (used with SECRET_MODE=local):
   LOCAL_MATRIX_PASSWORD, LOCAL_MATRIX_ACCESS_TOKEN, LOCAL_MATRIX_ROOM_ID,
   LOCAL_NTFY_URL, LOCAL_NTFY_TOPIC, LOCAL_NTFY_TOKEN,
   LOCAL_GOTIFY_URL, LOCAL_GOTIFY_TOKEN, LOCAL_WEBHOOK_URL
-  LOCAL_HEALTHCHECK_PING_URL, LOCAL_PUSHOVER_TOKEN, LOCAL_PUSHOVER_USER
+  LOCAL_HEALTHCHECK_PING_URL, LOCAL_PUSHOVER_TOKEN, LOCAL_PUSHOVER_USER,
+  LOCAL_PUSHOVER_USER_KEY (alias), LOCAL_PUSHOVER_DEVICE,
+  PUSHOVER_MODE=error-only|summary, PUSHOVER_QUIET_ON_NO_CHANGE=true|false
+
+Proxmox VE hosts are auto-detected via /usr/bin/pveversion or dpkg-query and
+automatically use --profile proxmox unless --profile default is explicitly
+allowed with PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true.
 
 Example (fully unattended):
   sudo -E env UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=03:30 \\
@@ -202,7 +209,7 @@ scheduled_update_time() {
 # executed as root. This parses KEY=VALUE against an allowlist and never
 # evaluates the file.
 # ---------------------------------------------------------------------------
-CONFIG_ALLOWLIST='^(DOPPLER_(DISCORD|TEAMS|SLACK|MATRIX|MATRIX_HOMESERVER|MATRIX_USERNAME|MATRIX_PASSWORD|MATRIX_ROOM_ID|MATRIX_TOKEN|NTFY_URL|NTFY_TOPIC|NTFY_TOKEN|GOTIFY_URL|GOTIFY_TOKEN|WEBHOOK|HEALTHCHECK|PUSHOVER_TOKEN|PUSHOVER_USER)_SECRET|ENABLE_PROMETHEUS|PROMETHEUS_TEXTFILE_DIR|ENABLE_EVENTS|EVENTS_FILE|EVENTS_MAX_BYTES)$'
+CONFIG_ALLOWLIST='^(DOPPLER_(DISCORD|TEAMS|SLACK|MATRIX|MATRIX_HOMESERVER|MATRIX_USERNAME|MATRIX_PASSWORD|MATRIX_ROOM_ID|MATRIX_TOKEN|NTFY_URL|NTFY_TOPIC|NTFY_TOKEN|GOTIFY_URL|GOTIFY_TOKEN|WEBHOOK|HEALTHCHECK|PUSHOVER_TOKEN|PUSHOVER_USER|PUSHOVER_DEVICE)_SECRET|ENABLE_PROMETHEUS|PROMETHEUS_TEXTFILE_DIR|ENABLE_EVENTS|EVENTS_FILE|EVENTS_MAX_BYTES|PUSHOVER_MODE|PUSHOVER_QUIET_ON_NO_CHANGE|PUSHOVER_DEVICE)$'
 
 load_config_file() {
     local config_file="$1" line key value skipped=0 loaded=0
@@ -285,6 +292,39 @@ detect_os() {
             PACKAGE_MANAGER="dnf"
         fi
     fi
+}
+
+is_proxmox_host() {
+    if [[ -n "${PATCH_GREMLIN_PVE_VERSION_BIN+x}" ]]; then
+        [[ -n "$PATCH_GREMLIN_PVE_VERSION_BIN" && -x "$PATCH_GREMLIN_PVE_VERSION_BIN" ]]
+        return
+    fi
+    if [[ -n "$PG_ROOT" ]]; then
+        if [[ -x "$(p /usr/bin/pveversion)" ]]; then
+            return 0
+        fi
+        if [[ -n "${PATCH_GREMLIN_DPKG_QUERY_BIN:-}" ]]; then
+            local status
+            # shellcheck disable=SC2016 # ${Status} is dpkg-query's format token, kept literal
+            status="$("$PATCH_GREMLIN_DPKG_QUERY_BIN" -W -f='${Status}\n' pve-manager 2>/dev/null || true)"
+            if [[ "$status" == "install ok installed" ]]; then
+                return 0
+            fi
+        fi
+        return 1
+    fi
+    if [[ -x /usr/bin/pveversion ]]; then
+        return 0
+    fi
+    if command -v dpkg-query >/dev/null 2>&1; then
+        local status
+        # shellcheck disable=SC2016 # ${Status} is dpkg-query's format token, kept literal
+        status="$(dpkg-query -W -f='${Status}\n' pve-manager 2>/dev/null || true)"
+        if [[ "$status" == "install ok installed" ]]; then
+            return 0
+        fi
+    fi
+    return 1
 }
 
 # Fedora 41+ ships the dnf5 plugin. The PACKAGE is dnf5-plugin-automatic -
@@ -404,6 +444,11 @@ verify_proxmox_apt_policy() {
         die "effective unattended-upgrades policy permits automatic reboot"
     printf '%s\n' "$dump" | grep -Fxq 'APT::Get::AllowUnauthenticated "false";' ||
         die "effective APT policy permits unauthenticated packages"
+    local pattern
+    for pattern in 'pve-*' 'proxmox-*' 'libpve-*' 'corosync*' 'ceph*' 'qemu-*' 'zfs*'; do
+        printf '%s\n' "$dump" | grep -Fxq "Unattended-Upgrade::Package-Blacklist:: \"${pattern}\";" ||
+            die "effective unattended-upgrades Package-Blacklist is missing ${pattern}"
+    done
 }
 
 install_proxmox_controls() {
@@ -525,6 +570,15 @@ install_debian_updates() {
 Unattended-Upgrade::Origins-Pattern {
         "origin=Debian,codename=\${distro_codename}-security,label=Debian-Security";
         "origin=Debian,codename=\${distro_codename}-security";
+};
+Unattended-Upgrade::Package-Blacklist {
+        "pve-*";
+        "proxmox-*";
+        "libpve-*";
+        "corosync*";
+        "ceph*";
+        "qemu-*";
+        "zfs*";
 };
 Unattended-Upgrade::Automatic-Reboot "false";
 Unattended-Upgrade::Automatic-Reboot-Time "${reboot_time}";
@@ -712,6 +766,9 @@ install_secrets() {
             HEALTHCHECK_PING_URL:LOCAL_HEALTHCHECK_PING_URL
             PUSHOVER_TOKEN:LOCAL_PUSHOVER_TOKEN
             PUSHOVER_USER:LOCAL_PUSHOVER_USER
+            PUSHOVER_MODE:LOCAL_PUSHOVER_MODE
+            PUSHOVER_QUIET_ON_NO_CHANGE:LOCAL_PUSHOVER_QUIET_ON_NO_CHANGE
+            PUSHOVER_DEVICE:LOCAL_PUSHOVER_DEVICE
             PUSHOVER_PRIORITY:LOCAL_PUSHOVER_PRIORITY
             PUSHOVER_RETRY:LOCAL_PUSHOVER_RETRY
             PUSHOVER_EXPIRE:LOCAL_PUSHOVER_EXPIRE
@@ -744,7 +801,9 @@ EOF
                  DOPPLER_MATRIX_PASSWORD_SECRET DOPPLER_MATRIX_ROOM_ID_SECRET DOPPLER_MATRIX_TOKEN_SECRET \
                  DOPPLER_NTFY_URL_SECRET DOPPLER_NTFY_TOPIC_SECRET DOPPLER_NTFY_TOKEN_SECRET \
                  DOPPLER_GOTIFY_URL_SECRET DOPPLER_GOTIFY_TOKEN_SECRET DOPPLER_WEBHOOK_SECRET \
-                 DOPPLER_HEALTHCHECK_SECRET DOPPLER_PUSHOVER_TOKEN_SECRET DOPPLER_PUSHOVER_USER_SECRET; do
+                 DOPPLER_HEALTHCHECK_SECRET DOPPLER_PUSHOVER_TOKEN_SECRET DOPPLER_PUSHOVER_USER_SECRET \
+                 DOPPLER_PUSHOVER_DEVICE_SECRET LOCAL_PUSHOVER_MODE LOCAL_PUSHOVER_QUIET_ON_NO_CHANGE \
+                 LOCAL_PUSHOVER_DEVICE LOCAL_PUSHOVER_PRIORITY LOCAL_PUSHOVER_RETRY LOCAL_PUSHOVER_EXPIRE; do
             reject_control_chars "$v" "${!v:-}"
         done
         write_file /etc/update-notifier/env 600 <<EOF
@@ -768,6 +827,13 @@ DOPPLER_WEBHOOK_SECRET=${DOPPLER_WEBHOOK_SECRET}
 DOPPLER_HEALTHCHECK_SECRET=${DOPPLER_HEALTHCHECK_SECRET}
 DOPPLER_PUSHOVER_TOKEN_SECRET=${DOPPLER_PUSHOVER_TOKEN_SECRET}
 DOPPLER_PUSHOVER_USER_SECRET=${DOPPLER_PUSHOVER_USER_SECRET}
+DOPPLER_PUSHOVER_DEVICE_SECRET=${DOPPLER_PUSHOVER_DEVICE_SECRET}
+PUSHOVER_MODE=${LOCAL_PUSHOVER_MODE}
+PUSHOVER_QUIET_ON_NO_CHANGE=${LOCAL_PUSHOVER_QUIET_ON_NO_CHANGE}
+PUSHOVER_DEVICE=${LOCAL_PUSHOVER_DEVICE}
+PUSHOVER_PRIORITY=${LOCAL_PUSHOVER_PRIORITY}
+PUSHOVER_RETRY=${LOCAL_PUSHOVER_RETRY}
+PUSHOVER_EXPIRE=${LOCAL_PUSHOVER_EXPIRE}
 PATCH_GREMLIN_EVENTS_FILE=$([[ "$ENABLE_EVENTS" == true ]] && printf '%s' "$EVENTS_FILE")
 PATCH_GREMLIN_EVENTS_MAX_BYTES=${EVENTS_MAX_BYTES}
 EOF
@@ -792,6 +858,11 @@ install_scripts() {
     fi
     if [[ "${ENABLE_PROMETHEUS:-false}" == true && -f "$SCRIPT_DIR/monitoring/prometheus-textfile.sh" ]]; then
         install -m 755 "$SCRIPT_DIR/monitoring/prometheus-textfile.sh" "$(p /usr/local/bin/patch-gremlin-prometheus-textfile.sh)"
+    fi
+    if [[ -f "$SCRIPT_DIR/scripts/patch-gremlin-precheck.sh" ]]; then
+        mkdir -p "$(p /usr/local/libexec)"
+        install -m 755 "$SCRIPT_DIR/scripts/patch-gremlin-precheck.sh" "$(p /usr/local/libexec/patch-gremlin-precheck)"
+        ok "Installed /usr/local/libexec/patch-gremlin-precheck"
     fi
     mkdir -p "$(p /var/lib/patch-gremlin)"
     ensure_cli_home
@@ -905,11 +976,19 @@ EOF
 
     if [[ "$PROFILE" == "proxmox" ]]; then
         write_file "/etc/systemd/system/${upgrade_unit}.d/patch-gremlin.conf" 644 <<EOF
-# Managed by Patch Gremlin. Serialize clustered upgrades and only list restarts.
+# Managed by Patch Gremlin. Serialize clustered upgrades, run pre-patch checks, and only list restarts.
 [Service]
 Environment=NEEDRESTART_MODE=l
 ExecCondition=/usr/local/libexec/patch-gremlin-proxmox-lock acquire
+ExecStartPre=/usr/local/libexec/patch-gremlin-precheck
 ExecStopPost=/usr/local/libexec/patch-gremlin-proxmox-lock release
+ExecStartPost=-/usr/bin/systemctl start --no-block update-notifier.service
+EOF
+    elif [[ "$OS_TYPE" == "debian" ]]; then
+        write_file "/etc/systemd/system/${upgrade_unit}.d/patch-gremlin.conf" 644 <<EOF
+# Managed by Patch Gremlin - run pre-patch safety checks and notify once the upgrade run has finished.
+[Service]
+ExecStartPre=/usr/local/libexec/patch-gremlin-precheck
 ExecStartPost=-/usr/bin/systemctl start --no-block update-notifier.service
 EOF
     else
@@ -1123,13 +1202,23 @@ gather_local_secrets() {
     LOCAL_WEBHOOK_URL="${LOCAL_WEBHOOK_URL:-}"
     LOCAL_HEALTHCHECK_PING_URL="${LOCAL_HEALTHCHECK_PING_URL:-}"
     LOCAL_PUSHOVER_TOKEN="${LOCAL_PUSHOVER_TOKEN:-}"
-    LOCAL_PUSHOVER_USER="${LOCAL_PUSHOVER_USER:-}"
+    LOCAL_PUSHOVER_USER="${LOCAL_PUSHOVER_USER:-${LOCAL_PUSHOVER_USER_KEY:-}}"
+    LOCAL_PUSHOVER_MODE="${LOCAL_PUSHOVER_MODE:-${PUSHOVER_MODE:-error-only}}"
+    LOCAL_PUSHOVER_QUIET_ON_NO_CHANGE="${LOCAL_PUSHOVER_QUIET_ON_NO_CHANGE:-${PUSHOVER_QUIET_ON_NO_CHANGE:-false}}"
+    LOCAL_PUSHOVER_DEVICE="${LOCAL_PUSHOVER_DEVICE:-${PUSHOVER_DEVICE:-}}"
     LOCAL_PUSHOVER_PRIORITY="${LOCAL_PUSHOVER_PRIORITY:-0}"
     LOCAL_PUSHOVER_RETRY="${LOCAL_PUSHOVER_RETRY:-60}"
     LOCAL_PUSHOVER_EXPIRE="${LOCAL_PUSHOVER_EXPIRE:-3600}"
     [[ -z "$LOCAL_HEALTHCHECK_PING_URL" || "$LOCAL_HEALTHCHECK_PING_URL" =~ ^https:// ]] || die "LOCAL_HEALTHCHECK_PING_URL must use HTTPS"
     [[ -z "$LOCAL_PUSHOVER_TOKEN" && -z "$LOCAL_PUSHOVER_USER" ]] || [[ -n "$LOCAL_PUSHOVER_TOKEN" && -n "$LOCAL_PUSHOVER_USER" ]] || die "Pushover requires both LOCAL_PUSHOVER_TOKEN and LOCAL_PUSHOVER_USER"
-    [[ "$LOCAL_PUSHOVER_PRIORITY" =~ ^(0|2)$ ]] || die "LOCAL_PUSHOVER_PRIORITY must be 0 or 2"
+    [[ "$LOCAL_PUSHOVER_MODE" =~ ^(error-only|summary)$ ]] || die "PUSHOVER_MODE must be 'error-only' or 'summary'"
+    [[ "$LOCAL_PUSHOVER_QUIET_ON_NO_CHANGE" =~ ^(true|false)$ ]] || die "PUSHOVER_QUIET_ON_NO_CHANGE must be 'true' or 'false'"
+    [[ -z "$LOCAL_PUSHOVER_DEVICE" || "$LOCAL_PUSHOVER_DEVICE" =~ ^[A-Za-z0-9_-]{1,25}$ ]] || die "PUSHOVER_DEVICE must match [A-Za-z0-9_-]{1,25}"
+    [[ "$LOCAL_PUSHOVER_PRIORITY" =~ ^(0|1|2)$ ]] || die "LOCAL_PUSHOVER_PRIORITY must be 0, 1, or 2"
+    if [[ "$LOCAL_PUSHOVER_PRIORITY" == "2" ]]; then
+        [[ "$LOCAL_PUSHOVER_RETRY" =~ ^[1-9][0-9]*$ && "$LOCAL_PUSHOVER_EXPIRE" =~ ^[1-9][0-9]*$ ]] ||
+            die "LOCAL_PUSHOVER_RETRY and LOCAL_PUSHOVER_EXPIRE must be positive integers for priority 2"
+    fi
 
     [[ "$SECRET_MODE" == "local" ]] || return 0
 
@@ -1280,7 +1369,7 @@ main() {
             -u|--update-only)     update_only=true ;;
             --profile)
                 [[ $# -ge 2 ]] || { echo "--profile requires a value" >&2; exit 2; }
-                PROFILE="$2"; shift ;;
+                PROFILE="$2"; PROFILE_EXPLICIT=true; shift ;;
             --stagger-minutes)
                 [[ $# -ge 2 ]] || { echo "--stagger-minutes requires an integer" >&2; exit 2; }
                 STAGGER_MINUTES="$2"; shift ;;
@@ -1321,6 +1410,18 @@ main() {
 
     detect_os
     ok "Detected $OS_ID $OS_VERSION (type: $OS_TYPE, pkg: $PACKAGE_MANAGER)"
+    if is_proxmox_host; then
+        if [[ "$PROFILE_EXPLICIT" != "true" ]]; then
+            PROFILE="proxmox"
+            ok "Detected Proxmox VE host; automatically selecting --profile proxmox"
+        elif [[ "$PROFILE" == "default" ]]; then
+            if [[ "${PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX:-false}" == "true" ]]; then
+                warn "Running --profile default on a detected Proxmox VE host because PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true was set"
+            else
+                die "Refusing --profile default on a detected Proxmox VE host. Use --profile proxmox, or set PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true to override."
+            fi
+        fi
+    fi
     if [[ "$PROFILE" == "proxmox" && "$OS_TYPE" != "debian" ]]; then
         die "The Proxmox profile requires a Debian-family system"
     fi
@@ -1354,6 +1455,7 @@ main() {
     DOPPLER_HEALTHCHECK_SECRET="${DOPPLER_HEALTHCHECK_SECRET:-UPDATE_NOTIFIER_HEALTHCHECK_PING_URL}"
     DOPPLER_PUSHOVER_TOKEN_SECRET="${DOPPLER_PUSHOVER_TOKEN_SECRET:-UPDATE_NOTIFIER_PUSHOVER_TOKEN}"
     DOPPLER_PUSHOVER_USER_SECRET="${DOPPLER_PUSHOVER_USER_SECRET:-UPDATE_NOTIFIER_PUSHOVER_USER}"
+    DOPPLER_PUSHOVER_DEVICE_SECRET="${DOPPLER_PUSHOVER_DEVICE_SECRET:-UPDATE_NOTIFIER_PUSHOVER_DEVICE}"
 
     # --update-only refreshes scripts AND units/hooks. The old option 2 copied
     # only update-notifier.sh, so a version that changed the unit layout left

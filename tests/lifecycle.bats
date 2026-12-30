@@ -76,11 +76,13 @@ uninstall() {
     [ "$status" -eq 0 ]
     [ -e "$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox" ]
     [ -e "$ROOTDIR/usr/local/libexec/patch-gremlin-proxmox-lock" ]
+    [ -e "$ROOTDIR/usr/local/libexec/patch-gremlin-precheck" ]
     [ -e "$ROOTDIR/etc/needrestart/conf.d/99zz-patch-gremlin-proxmox.conf" ]
     uninstall
     [ "$status" -eq 0 ]
     [ ! -e "$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox" ]
     [ ! -e "$ROOTDIR/usr/local/libexec/patch-gremlin-proxmox-lock" ]
+    [ ! -e "$ROOTDIR/usr/local/libexec/patch-gremlin-precheck" ]
     [ ! -e "$ROOTDIR/etc/needrestart/conf.d/99zz-patch-gremlin-proxmox.conf" ]
     [ ! -e "$ROOTDIR/etc/systemd/system/apt-daily-upgrade.timer.d/patch-gremlin.conf" ]
     grep -Fxq '// packaged sentinel' "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades"
