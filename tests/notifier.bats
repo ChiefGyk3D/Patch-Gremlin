@@ -617,3 +617,27 @@ PUSHOVER_QUIET_ON_NO_CHANGE="true"'
     [ "$status" -eq 0 ]
     [ -z "$(find "$STUB_CAPTURE_DIR" -name 'call-*' -print -quit)" ]
 }
+
+@test "e2e: notifier reads blocked precheck from runtime fallback dir when primary is absent" {
+    mkdir -p "$PATCH_GREMLIN_RUN_DIR"
+    cat > "$PATCH_GREMLIN_RUN_DIR/precheck" <<EOF
+precheck_status=blocked
+precheck_reason=insufficient free space on / (0 MiB available, need 2048 MiB)
+precheck_epoch=$(date +%s)
+quorum_status=na
+quorum_ok=na
+EOF
+    chmod 600 "$PATCH_GREMLIN_RUN_DIR/precheck"
+    write_secrets '
+PUSHOVER_TOKEN="tok123"
+PUSHOVER_USER="usr456"
+PUSHOVER_MODE="summary"'
+
+    run_notifier PATCH_GREMLIN_LOG_FILE="$FIXTURES/uu-no-updates.log" \
+                 PATCH_GREMLIN_OS_TYPE=debian STUB_UPGRADABLE="" \
+                 PATCH_GREMLIN_RUN_DIR="$PATCH_GREMLIN_RUN_DIR" \
+                 PATCH_GREMLIN_REBOOT_REQUIRED_FILE="$SANDBOX/no-reboot"
+    [ "$status" -eq 0 ]
+    grep -rqF 'priority=1' "$STUB_CAPTURE_DIR"/payload-*
+    grep -rqF 'insufficient%20free%20space' "$STUB_CAPTURE_DIR"/payload-*
+}

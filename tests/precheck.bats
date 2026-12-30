@@ -58,6 +58,7 @@ run_precheck() {
     run env PATH="$FAKEBIN:$HELPERS:$PATH" \
         STUB_SYSTEMCTL_LOG="$SANDBOX/systemctl.log" \
         PATCH_GREMLIN_STATE_DIR="$SANDBOX/state" \
+        PATCH_GREMLIN_RUN_DIR="$SANDBOX/run" \
         PATCH_GREMLIN_ROOT_FS="$SANDBOX/rootfs" \
         PATCH_GREMLIN_BOOT_FS="$SANDBOX/bootfs" \
         PATCH_GREMLIN_PVE_ROOT="$SANDBOX/pve" \
@@ -174,4 +175,55 @@ run_precheck() {
     [ "$status" -ne 0 ]
     grep -Fxq 'precheck_status=blocked' "$SANDBOX/state/precheck"
     grep -Fq 'invalid PATCH_GREMLIN_MIN_ROOT_MIB' "$SANDBOX/state/precheck"
+}
+
+@test "precheck: checks symlinked /boot target and fails closed on dangling /boot symlink" {
+    mkdir -p "$SANDBOX/real-boot-mount"
+    ln -s "$SANDBOX/real-boot-mount" "$SANDBOX/boot-link"
+    run_precheck PATCH_GREMLIN_BOOT_FS="$SANDBOX/boot-link" STUB_BOOT_AVAIL_MIB=50 PATCH_GREMLIN_MIN_BOOT_MIB=200
+    [ "$status" -ne 0 ]
+    grep -Fxq 'precheck_status=blocked' "$SANDBOX/state/precheck"
+    grep -Fq 'insufficient free space on /boot (50 MiB available, need 200 MiB)' "$SANDBOX/state/precheck"
+
+    ln -s "$SANDBOX/does-not-exist" "$SANDBOX/boot-dangling"
+    run_precheck PATCH_GREMLIN_BOOT_FS="$SANDBOX/boot-dangling"
+    [ "$status" -ne 0 ]
+    grep -Fq '/boot symlink target is missing' "$SANDBOX/state/precheck"
+}
+
+@test "precheck: falls back to runtime dir when primary state dir is unwritable" {
+    mkdir -p "$SANDBOX/ro-state"
+    chmod 555 "$SANDBOX/ro-state"
+    run_precheck PATCH_GREMLIN_STATE_DIR="$SANDBOX/ro-state" STUB_ROOT_AVAIL_MIB=100 PATCH_GREMLIN_MIN_ROOT_MIB=2048
+    chmod 755 "$SANDBOX/ro-state"
+    [ "$status" -ne 0 ]
+    [ ! -e "$SANDBOX/ro-state/precheck" ]
+    [ -f "$SANDBOX/run/precheck" ]
+    [ "$(stat -c '%a' "$SANDBOX/run/precheck")" = "600" ]
+    grep -Fxq 'precheck_status=blocked' "$SANDBOX/run/precheck"
+    grep -Fq 'insufficient free space on /' "$SANDBOX/run/precheck"
+    grep -Fxq 'systemctl start --no-block update-notifier.service' "$SANDBOX/systemctl.log"
+}
+
+@test "precheck: fails closed when timeout command is unavailable" {
+    notimeout="$SANDBOX/notimeout"
+    mkdir -p "$notimeout"
+    for b in bash date tr sed cut awk stat id mktemp chmod mv rm mkdir install realpath grep logger; do
+        p="$(command -v "$b" 2>/dev/null || true)"
+        [[ -n "$p" ]] && ln -sf "$p" "$notimeout/$b"
+    done
+    cp "$FAKEBIN/df" "$FAKEBIN/dpkg" "$FAKEBIN/systemctl" "$notimeout/"
+    run env PATH="$notimeout" \
+        STUB_SYSTEMCTL_LOG="$SANDBOX/systemctl.log" \
+        PATCH_GREMLIN_STATE_DIR="$SANDBOX/state" \
+        PATCH_GREMLIN_RUN_DIR="$SANDBOX/run" \
+        PATCH_GREMLIN_ROOT_FS="$SANDBOX/rootfs" \
+        PATCH_GREMLIN_BOOT_FS="$SANDBOX/bootfs" \
+        PATCH_GREMLIN_PVE_ROOT="$SANDBOX/pve" \
+        PATCH_GREMLIN_FORCE_SYSTEMCTL=true \
+        bash "$REPO_ROOT/scripts/patch-gremlin-precheck.sh"
+    [ "$status" -ne 0 ]
+    grep -Fxq 'precheck_status=blocked' "$SANDBOX/state/precheck"
+    grep -Fq 'timeout command not found' "$SANDBOX/state/precheck"
+    grep -Fxq 'systemctl start --no-block update-notifier.service' "$SANDBOX/systemctl.log"
 }

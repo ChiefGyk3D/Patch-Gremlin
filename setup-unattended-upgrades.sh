@@ -294,37 +294,72 @@ detect_os() {
     fi
 }
 
-is_proxmox_host() {
+PROXMOX_DETECTED="no"
+PROXMOX_PROBE_ERR=""
+
+detect_proxmox_host() {
+    PROXMOX_DETECTED="no"
+    PROXMOX_PROBE_ERR=""
     if [[ -n "${PATCH_GREMLIN_PVE_VERSION_BIN+x}" ]]; then
-        [[ -n "$PATCH_GREMLIN_PVE_VERSION_BIN" && -x "$PATCH_GREMLIN_PVE_VERSION_BIN" ]]
-        return
+        if [[ -n "$PATCH_GREMLIN_PVE_VERSION_BIN" && -x "$PATCH_GREMLIN_PVE_VERSION_BIN" ]]; then
+            PROXMOX_DETECTED="yes"
+        fi
+        return 0
     fi
     if [[ -n "$PG_ROOT" ]]; then
         if [[ -x "$(p /usr/bin/pveversion)" ]]; then
+            PROXMOX_DETECTED="yes"
             return 0
         fi
         if [[ -n "${PATCH_GREMLIN_DPKG_QUERY_BIN:-}" ]]; then
-            local status
+            local dq_out dq_rc=0
+            set +e
             # shellcheck disable=SC2016 # ${Status} is dpkg-query's format token, kept literal
-            status="$("$PATCH_GREMLIN_DPKG_QUERY_BIN" -W -f='${Status}\n' pve-manager 2>/dev/null || true)"
-            if [[ "$status" == "install ok installed" ]]; then
-                return 0
+            dq_out="$("$PATCH_GREMLIN_DPKG_QUERY_BIN" -W -f='${Status}\n' pve-manager 2>&1)"
+            dq_rc=$?
+            set -e
+            if (( dq_rc == 0 )); then
+                if [[ "$dq_out" == "install ok installed" ]]; then
+                    PROXMOX_DETECTED="yes"
+                fi
+            elif [[ "$dq_out" == *"no packages found matching pve-manager"* ]]; then
+                PROXMOX_DETECTED="no"
+            else
+                PROXMOX_DETECTED="indeterminate"
+                PROXMOX_PROBE_ERR="dpkg-query exited ${dq_rc}"
             fi
         fi
-        return 1
-    fi
-    if [[ -x /usr/bin/pveversion ]]; then
         return 0
     fi
-    if command -v dpkg-query >/dev/null 2>&1; then
-        local status
-        # shellcheck disable=SC2016 # ${Status} is dpkg-query's format token, kept literal
-        status="$(dpkg-query -W -f='${Status}\n' pve-manager 2>/dev/null || true)"
-        if [[ "$status" == "install ok installed" ]]; then
-            return 0
-        fi
+    if [[ -x /usr/bin/pveversion ]]; then
+        PROXMOX_DETECTED="yes"
+        return 0
     fi
-    return 1
+    if [[ "$OS_TYPE" != "debian" ]]; then
+        return 0
+    fi
+    if ! command -v dpkg-query >/dev/null 2>&1; then
+        PROXMOX_DETECTED="indeterminate"
+        PROXMOX_PROBE_ERR="dpkg-query command not found"
+        return 0
+    fi
+    local dq_out dq_rc=0
+    set +e
+    # shellcheck disable=SC2016 # ${Status} is dpkg-query's format token, kept literal
+    dq_out="$(dpkg-query -W -f='${Status}\n' pve-manager 2>&1)"
+    dq_rc=$?
+    set -e
+    if (( dq_rc == 0 )); then
+        if [[ "$dq_out" == "install ok installed" ]]; then
+            PROXMOX_DETECTED="yes"
+        fi
+    elif [[ "$dq_out" == *"no packages found matching pve-manager"* ]]; then
+        PROXMOX_DETECTED="no"
+    else
+        PROXMOX_DETECTED="indeterminate"
+        PROXMOX_PROBE_ERR="dpkg-query exited ${dq_rc}"
+    fi
+    return 0
 }
 
 # Fedora 41+ ships the dnf5 plugin. The PACKAGE is dnf5-plugin-automatic -
@@ -1218,6 +1253,8 @@ gather_local_secrets() {
     if [[ "$LOCAL_PUSHOVER_PRIORITY" == "2" ]]; then
         [[ "$LOCAL_PUSHOVER_RETRY" =~ ^[1-9][0-9]*$ && "$LOCAL_PUSHOVER_EXPIRE" =~ ^[1-9][0-9]*$ ]] ||
             die "LOCAL_PUSHOVER_RETRY and LOCAL_PUSHOVER_EXPIRE must be positive integers for priority 2"
+        (( LOCAL_PUSHOVER_RETRY >= 30 && LOCAL_PUSHOVER_EXPIRE <= 10800 )) ||
+            die "LOCAL_PUSHOVER_RETRY must be >= 30 and LOCAL_PUSHOVER_EXPIRE must be <= 10800 for priority 2"
     fi
 
     [[ "$SECRET_MODE" == "local" ]] || return 0
@@ -1410,7 +1447,8 @@ main() {
 
     detect_os
     ok "Detected $OS_ID $OS_VERSION (type: $OS_TYPE, pkg: $PACKAGE_MANAGER)"
-    if is_proxmox_host; then
+    detect_proxmox_host
+    if [[ "$PROXMOX_DETECTED" == "yes" ]]; then
         if [[ "$PROFILE_EXPLICIT" != "true" ]]; then
             PROFILE="proxmox"
             ok "Detected Proxmox VE host; automatically selecting --profile proxmox"
@@ -1420,6 +1458,10 @@ main() {
             else
                 die "Refusing --profile default on a detected Proxmox VE host. Use --profile proxmox, or set PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true to override."
             fi
+        fi
+    elif [[ "$PROXMOX_DETECTED" == "indeterminate" ]]; then
+        if [[ "$PROFILE" != "proxmox" && "${PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX:-false}" != "true" ]]; then
+            die "Proxmox VE detection probe was indeterminate (${PROXMOX_PROBE_ERR}); refusing to write default config. Pass --profile proxmox or resolve dpkg-query."
         fi
     fi
     if [[ "$PROFILE" == "proxmox" && "$OS_TYPE" != "debian" ]]; then

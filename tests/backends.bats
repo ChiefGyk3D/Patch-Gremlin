@@ -187,4 +187,18 @@ setup() { setup_sandbox; load_notifier; }
     [ "$NOTIFICATION_SENT" = "false" ]
     [[ "$ERRORS" == *"Pushover"* ]]
     [ -z "$(find "$STUB_CAPTURE_DIR" -name 'call-*' -print -quit)" ]
+
+    # Priority-2 retry < 30 or expire > 10800 must be rejected without sending.
+    PUSHOVER_DEVICE="" UPDATE_STATUS=error PUSHOVER_PRIORITY=2
+    PUSHOVER_RETRY=1 PUSHOVER_EXPIRE=3600
+    NOTIFICATION_SENT=false ERRORS=""
+    pushover_send
+    [ "$NOTIFICATION_SENT" = "false" ]
+    [ -z "$(find "$STUB_CAPTURE_DIR" -name 'call-*' -print -quit)" ]
+
+    PUSHOVER_RETRY=30 PUSHOVER_EXPIRE=10801
+    NOTIFICATION_SENT=false ERRORS=""
+    pushover_send
+    [ "$NOTIFICATION_SENT" = "false" ]
+    [ -z "$(find "$STUB_CAPTURE_DIR" -name 'call-*' -print -quit)" ]
 }

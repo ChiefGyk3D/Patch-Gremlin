@@ -125,7 +125,8 @@ rm -f "$(p /usr/local/bin/update-notifier.sh)" \
 say "${YELLOW}Removing configuration and state...${NC}"
 rm -rf "$(p /etc/update-notifier)" "$(p /var/lib/patch-gremlin)"
 rm -f "$(p /run/patch-gremlin.lock)"
-rm -f "$(p /run/patch-gremlin/patch-gremlin-proxmox-lock.marker)"
+rm -f "$(p /run/patch-gremlin/patch-gremlin-proxmox-lock.marker)" \
+      "$(p /run/patch-gremlin/precheck)"
 rmdir "$(p /run/patch-gremlin)" 2>/dev/null || true
 ok "Removed secrets, configuration and state"
 

@@ -29,10 +29,10 @@ Exact secrets-file or environment keys:
   characters).
 - `PUSHOVER_PRIORITY`: `0` by default, `1` for high, or `2` for emergency
   delivery.
-- `PUSHOVER_RETRY`: required positive integer retry interval for priority 2,
-  default `60`.
-- `PUSHOVER_EXPIRE`: required positive integer expiry for priority 2, default
-  `3600`.
+- `PUSHOVER_RETRY`: required integer retry interval (`>= 30` seconds) for
+  priority 2, default `60`.
+- `PUSHOVER_EXPIRE`: required integer expiry (`<= 10800` seconds) for priority
+  2, default `3600`.
 
 Setup inputs use the `LOCAL_` prefix (for example `LOCAL_PUSHOVER_TOKEN`,
 `LOCAL_PUSHOVER_USER`, `LOCAL_PUSHOVER_USER_KEY`, `LOCAL_PUSHOVER_DEVICE`) or

@@ -29,6 +29,7 @@ SECRETS_FILE="${PATCH_GREMLIN_SECRETS_FILE:-/etc/update-notifier/secrets.conf}"
 CONFIG_FILE="${PATCH_GREMLIN_CONFIG_FILE:-/etc/update-notifier/config.sh}"
 ENV_FILE="${PATCH_GREMLIN_ENV_FILE:-/etc/update-notifier/env}"
 STATE_DIR="${PATCH_GREMLIN_STATE_DIR:-/var/lib/patch-gremlin}"
+RUN_DIR="${PATCH_GREMLIN_RUN_DIR:-/run/patch-gremlin}"
 LOCK_FILE="${PATCH_GREMLIN_LOCK_FILE:-/run/patch-gremlin.lock}"
 EVENTS_FILE="${PATCH_GREMLIN_EVENTS_FILE:-}"
 
@@ -339,22 +340,23 @@ PRECHECK_MAX_AGE="${PATCH_GREMLIN_PRECHECK_MAX_AGE:-3600}"
 PRECHECK_BLOCKED=false
 PRECHECK_REASON=""
 
-read_precheck_state() {
-    local file="$STATE_DIR/precheck" line key value mode owner expected
-    local status="" reason="" epoch=0 now max_age
-    PRECHECK_BLOCKED=false
-    PRECHECK_REASON=""
+read_precheck_file() {
+    local file="$1" line key value mode owner expected
+    local status="" reason="" epoch=0
+    PARSED_PRECHECK_STATUS=""
+    PARSED_PRECHECK_REASON=""
+    PARSED_PRECHECK_EPOCH=0
 
-    [[ -f "$file" && -r "$file" && ! -L "$file" ]] || return 0
-    mode="$(stat -c '%a' -- "$file" 2>/dev/null)" || return 0
-    owner="$(stat -c '%u' -- "$file" 2>/dev/null)" || return 0
+    [[ -f "$file" && -r "$file" && ! -L "$file" ]] || return 1
+    mode="$(stat -c '%a' -- "$file" 2>/dev/null)" || return 1
+    owner="$(stat -c '%u' -- "$file" 2>/dev/null)" || return 1
     expected=0
     if [[ "$(id -u)" -ne 0 ]]; then
         expected="$(id -u)"
     fi
     if (( (8#$mode & 8#022) != 0 )) || [[ "$owner" != "$expected" ]]; then
         log "WARNING: ignoring unsafe precheck state file $file"
-        return 0
+        return 1
     fi
 
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -379,12 +381,34 @@ read_precheck_state() {
         esac
     done < "$file"
 
+    [[ -n "$status" && "$epoch" -gt 0 ]] || return 1
+    PARSED_PRECHECK_STATUS="$status"
+    PARSED_PRECHECK_REASON="$reason"
+    PARSED_PRECHECK_EPOCH="$epoch"
+    return 0
+}
+
+read_precheck_state() {
+    local best_status="" best_reason="" best_epoch=0 now max_age candidate
+    PRECHECK_BLOCKED=false
+    PRECHECK_REASON=""
+
+    for candidate in "$STATE_DIR/precheck" "$RUN_DIR/precheck"; do
+        if read_precheck_file "$candidate"; then
+            if (( PARSED_PRECHECK_EPOCH >= best_epoch )); then
+                best_status="$PARSED_PRECHECK_STATUS"
+                best_reason="$PARSED_PRECHECK_REASON"
+                best_epoch="$PARSED_PRECHECK_EPOCH"
+            fi
+        fi
+    done
+
     max_age="$PRECHECK_MAX_AGE"
     [[ "$max_age" =~ ^[0-9]+$ ]] || max_age=3600
     now="$(date +%s)"
-    if [[ "$status" == "blocked" ]] && (( epoch > 0 && epoch <= now + 60 && now - epoch <= max_age )); then
+    if [[ "$best_status" == "blocked" ]] && (( best_epoch > 0 && best_epoch <= now + 60 && now - best_epoch <= max_age )); then
         PRECHECK_BLOCKED=true
-        PRECHECK_REASON="${reason:-Pre-patch safety check failed}"
+        PRECHECK_REASON="${best_reason:-Pre-patch safety check failed}"
     fi
     return 0
 }
@@ -776,8 +800,9 @@ pushover_send() {
     fi
     effective_priority="$(pushover_effective_priority)"
     if [[ "$configured_priority" == "2" || "$effective_priority" == "2" ]]; then
-        if [[ ! "${PUSHOVER_RETRY:-}" =~ ^[1-9][0-9]*$ || ! "${PUSHOVER_EXPIRE:-}" =~ ^[1-9][0-9]*$ ]]; then
-            log "WARNING: invalid Pushover priority/retry/expire settings"
+        if [[ ! "${PUSHOVER_RETRY:-}" =~ ^[1-9][0-9]*$ || ! "${PUSHOVER_EXPIRE:-}" =~ ^[1-9][0-9]*$ ]] ||
+           (( PUSHOVER_RETRY < 30 || PUSHOVER_EXPIRE > 10800 )); then
+            log "WARNING: invalid Pushover priority/retry/expire settings (retry >= 30, expire <= 10800)"
             record_result Pushover false
             return
         fi

@@ -96,10 +96,13 @@ through `ExecStartPre=` before `unattended-upgrades` applies packages:
 
 The check atomically writes `/var/lib/patch-gremlin/precheck` (mode `0600`,
 symlink-safe) with `precheck_status=ok|blocked`, `precheck_reason=...`,
-`precheck_epoch=...`, `quorum_status=ok|lost|na`, and `quorum_ok=1|0|na`. If any
-check fails, the precheck triggers `update-notifier.service` so the notifier
-reports `UPDATE_STATUS=error` with the exact block reason (for immediate
-Pushover high-priority and Healthchecks `/fail` alerting) and exits non-zero so
+`precheck_epoch=...`, `quorum_status=ok|lost|na`, and `quorum_ok=1|0|na`. If
+`/var/lib/patch-gremlin` cannot be written (for example when `/` is completely
+full), the blocked record falls back to `/run/patch-gremlin/precheck` on tmpfs
+so the notifier still receives the exact failure reason. If any check fails,
+the precheck triggers `update-notifier.service` so the notifier reports
+`UPDATE_STATUS=error` with the exact block reason (for immediate Pushover
+high-priority and Healthchecks `/fail` alerting) and exits non-zero so
 `apt-daily-upgrade.service` aborts cleanly without risking a broken initramfs or
 an unbootable hypervisor.
 

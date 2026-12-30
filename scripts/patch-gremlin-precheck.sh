@@ -14,6 +14,11 @@ STATE_DIR="${STATE_DIR%/}"
 [[ -n "$STATE_DIR" ]] || STATE_DIR="/"
 PRECHECK_FILE="${STATE_DIR}/precheck"
 
+RUN_DIR="${PATCH_GREMLIN_RUN_DIR:-/run/patch-gremlin}"
+RUN_DIR="${RUN_DIR%/}"
+[[ -n "$RUN_DIR" ]] || RUN_DIR="/"
+FALLBACK_PRECHECK_FILE="${RUN_DIR}/precheck"
+
 ROOT_FS="${PATCH_GREMLIN_ROOT_FS:-/}"
 BOOT_FS="${PATCH_GREMLIN_BOOT_FS:-/boot}"
 PVE_ROOT="${PATCH_GREMLIN_PVE_ROOT:-/etc/pve}"
@@ -73,37 +78,33 @@ sanitize_reason() {
 }
 
 run_bounded() {
-    if command -v timeout >/dev/null 2>&1; then
-        timeout -k 5 "$CMD_TIMEOUT" "$@"
-    else
-        "$@"
-    fi
+    timeout -k 5 "$CMD_TIMEOUT" "$@"
 }
 
-validate_state_dir() {
-    local resolved mode owner current_uid
-    if [[ "$STATE_DIR" != /* ]]; then
+validate_dir_for_file() {
+    local dir="$1" file="$2" resolved mode owner current_uid
+    if [[ "$dir" != /* ]]; then
         log_msg "Refusing non-absolute state directory"
         return 1
     fi
-    if [[ -L "$STATE_DIR" ]]; then
+    if [[ -L "$dir" ]]; then
         log_msg "Refusing symlinked state directory"
         return 1
     fi
-    if [[ ! -e "$STATE_DIR" ]]; then
-        install -d -m 755 -- "$STATE_DIR" || return 1
+    if [[ ! -e "$dir" ]]; then
+        install -d -m 755 -- "$dir" || return 1
     fi
-    if [[ ! -d "$STATE_DIR" || -L "$STATE_DIR" ]]; then
+    if [[ ! -d "$dir" || -L "$dir" ]]; then
         log_msg "Refusing unsafe state directory"
         return 1
     fi
-    resolved="$(realpath -e -- "$STATE_DIR" 2>/dev/null)" || return 1
-    if [[ "$resolved" != "$STATE_DIR" ]]; then
+    resolved="$(realpath -e -- "$dir" 2>/dev/null)" || return 1
+    if [[ "$resolved" != "$dir" ]]; then
         log_msg "Refusing state directory with symlinked path component"
         return 1
     fi
-    mode="$(stat -c '%a' -- "$STATE_DIR" 2>/dev/null)" || return 1
-    owner="$(stat -c '%u' -- "$STATE_DIR" 2>/dev/null)" || return 1
+    mode="$(stat -c '%a' -- "$dir" 2>/dev/null)" || return 1
+    owner="$(stat -c '%u' -- "$dir" 2>/dev/null)" || return 1
     current_uid="$(id -u)" || return 1
     if [[ "$owner" != "0" && "$owner" != "$current_uid" ]]; then
         log_msg "Refusing state directory with unexpected owner"
@@ -113,44 +114,81 @@ validate_state_dir() {
         log_msg "Refusing writable or sticky state directory"
         return 1
     fi
-    if [[ -L "$PRECHECK_FILE" ]]; then
+    if [[ -L "$file" ]]; then
         log_msg "Refusing symlinked precheck state file"
         return 1
     fi
-    if [[ -e "$PRECHECK_FILE" && ! -f "$PRECHECK_FILE" ]]; then
+    if [[ -e "$file" && ! -f "$file" ]]; then
         log_msg "Refusing non-regular precheck state file"
         return 1
     fi
     return 0
 }
 
-write_precheck_state() {
-    local status="$1" reason="$2" epoch="$3" quorum_status="$4" quorum_ok="$5"
-    validate_state_dir || return 1
+write_precheck_file_to() {
+    local dir="$1" target="$2" status="$3" reason="$4" epoch="$5" quorum_status="$6" quorum_ok="$7"
+    validate_dir_for_file "$dir" "$target" || return 1
     umask 077
-    PRECHECK_TMP="$(mktemp "$STATE_DIR/.precheck.tmp.XXXXXX")" || return 1
+    PRECHECK_TMP="$(mktemp "$dir/.precheck.tmp.XXXXXX")" || return 1
     chmod 600 -- "$PRECHECK_TMP" || return 1
-    {
+    if ! {
         printf 'precheck_status=%s\n' "$status"
         printf 'precheck_reason=%s\n' "$reason"
         printf 'precheck_epoch=%s\n' "$epoch"
         printf 'quorum_status=%s\n' "$quorum_status"
         printf 'quorum_ok=%s\n' "$quorum_ok"
-    } > "$PRECHECK_TMP"
-    chmod 600 -- "$PRECHECK_TMP" || return 1
-    if [[ -L "$PRECHECK_FILE" ]]; then
-        log_msg "Refusing symlinked precheck state file"
+    } > "$PRECHECK_TMP"; then
+        rm -f -- "$PRECHECK_TMP"
+        PRECHECK_TMP=""
         return 1
     fi
-    mv -f -- "$PRECHECK_TMP" "$PRECHECK_FILE" || return 1
+    chmod 600 -- "$PRECHECK_TMP" || return 1
+    if [[ -L "$target" ]]; then
+        log_msg "Refusing symlinked precheck state file"
+        rm -f -- "$PRECHECK_TMP"
+        PRECHECK_TMP=""
+        return 1
+    fi
+    if ! mv -f -- "$PRECHECK_TMP" "$target"; then
+        rm -f -- "$PRECHECK_TMP"
+        PRECHECK_TMP=""
+        return 1
+    fi
     PRECHECK_TMP=""
     return 0
+}
+
+clear_fallback_precheck() {
+    if [[ -f "$FALLBACK_PRECHECK_FILE" && ! -L "$FALLBACK_PRECHECK_FILE" ]]; then
+        if validate_dir_for_file "$RUN_DIR" "$FALLBACK_PRECHECK_FILE" >/dev/null 2>&1; then
+            rm -f -- "$FALLBACK_PRECHECK_FILE" || true
+        fi
+    fi
+}
+
+write_precheck_state() {
+    local status="$1" reason="$2" epoch="$3" quorum_status="$4" quorum_ok="$5"
+    if write_precheck_file_to "$STATE_DIR" "$PRECHECK_FILE" "$status" "$reason" "$epoch" "$quorum_status" "$quorum_ok"; then
+        clear_fallback_precheck
+        return 0
+    fi
+    if [[ "$status" == "blocked" ]]; then
+        if write_precheck_file_to "$RUN_DIR" "$FALLBACK_PRECHECK_FILE" "$status" "$reason" "$epoch" "$quorum_status" "$quorum_ok"; then
+            log_msg "Recorded blocked precheck state in runtime fallback ${FALLBACK_PRECHECK_FILE}"
+            return 0
+        fi
+    fi
+    return 1
 }
 
 trigger_notifier() {
     if [[ -d /run/systemd/system || "$FORCE_SYSTEMCTL" == "true" ]]; then
         if command -v systemctl >/dev/null 2>&1; then
-            run_bounded systemctl start --no-block update-notifier.service >/dev/null 2>&1 || true
+            if command -v timeout >/dev/null 2>&1; then
+                run_bounded systemctl start --no-block update-notifier.service >/dev/null 2>&1 || true
+            else
+                systemctl start --no-block update-notifier.service >/dev/null 2>&1 || true
+            fi
         fi
     fi
 }
@@ -263,27 +301,43 @@ main() {
     local now
     now="$(date +%s)"
 
-    if [[ ! "$CMD_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then
-        CMD_TIMEOUT=15
-        add_failure "invalid PATCH_GREMLIN_PRECHECK_TIMEOUT configuration"
-    fi
-    if [[ ! "$MIN_ROOT_MIB" =~ ^[0-9]+$ ]]; then
-        add_failure "invalid PATCH_GREMLIN_MIN_ROOT_MIB configuration"
+    if ! command -v timeout >/dev/null 2>&1; then
+        add_failure "timeout command not found"
     else
-        check_fs_space "/" "$ROOT_FS" "$MIN_ROOT_MIB"
-    fi
-    if [[ ! "$MIN_BOOT_MIB" =~ ^[0-9]+$ ]]; then
-        add_failure "invalid PATCH_GREMLIN_MIN_BOOT_MIB configuration"
-    elif [[ -d "$BOOT_FS" && ! -L "$BOOT_FS" ]]; then
-        check_fs_space "/boot" "$BOOT_FS" "$MIN_BOOT_MIB"
-    fi
+        if [[ ! "$CMD_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then
+            CMD_TIMEOUT=15
+            add_failure "invalid PATCH_GREMLIN_PRECHECK_TIMEOUT configuration"
+        fi
+        if [[ ! "$MIN_ROOT_MIB" =~ ^[0-9]+$ ]]; then
+            add_failure "invalid PATCH_GREMLIN_MIN_ROOT_MIB configuration"
+        else
+            check_fs_space "/" "$ROOT_FS" "$MIN_ROOT_MIB"
+        fi
+        if [[ ! "$MIN_BOOT_MIB" =~ ^[0-9]+$ ]]; then
+            add_failure "invalid PATCH_GREMLIN_MIN_BOOT_MIB configuration"
+        elif [[ -L "$BOOT_FS" ]]; then
+            local resolved_boot
+            resolved_boot="$(realpath -e -- "$BOOT_FS" 2>/dev/null || true)"
+            if [[ -z "$resolved_boot" || ! -d "$resolved_boot" ]]; then
+                add_failure "/boot symlink target is missing or not a directory"
+            else
+                check_fs_space "/boot" "$resolved_boot" "$MIN_BOOT_MIB"
+            fi
+        elif [[ -d "$BOOT_FS" ]]; then
+            check_fs_space "/boot" "$BOOT_FS" "$MIN_BOOT_MIB"
+        elif [[ -e "$BOOT_FS" ]]; then
+            add_failure "/boot exists but is not a directory"
+        fi
 
-    check_dpkg_audit
-    check_proxmox_quorum
+        check_dpkg_audit
+        check_proxmox_quorum
+    fi
 
     if [[ ${#FAILURES[@]} -eq 0 ]]; then
         if ! write_precheck_state "ok" "ok" "$now" "$QUORUM_STATUS" "$QUORUM_OK"; then
-            log_msg "Pre-patch safety checks blocked updates: unable to safely write precheck state"
+            local state_err="unable to safely write precheck state"
+            write_precheck_file_to "$RUN_DIR" "$FALLBACK_PRECHECK_FILE" "blocked" "$state_err" "$now" "$QUORUM_STATUS" "$QUORUM_OK" || true
+            log_msg "Pre-patch safety checks blocked updates: ${state_err}"
             trigger_notifier
             exit 1
         fi

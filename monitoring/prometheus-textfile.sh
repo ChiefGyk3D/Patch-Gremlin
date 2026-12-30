@@ -4,6 +4,7 @@ set -uo pipefail
 
 STATE_FILE="${PATCH_GREMLIN_STATE_DIR:-/var/lib/patch-gremlin}/state"
 PRECHECK_FILE="${PATCH_GREMLIN_STATE_DIR:-/var/lib/patch-gremlin}/precheck"
+FALLBACK_PRECHECK_FILE="${PATCH_GREMLIN_RUN_DIR:-/run/patch-gremlin}/precheck"
 TEXTFILE_DIR="${PATCH_GREMLIN_TEXTFILE_DIR:-/var/lib/node_exporter/textfile_collector}"
 OUTPUT_FILE="$TEXTFILE_DIR/patch_gremlin.prom"
 STALE_SECONDS="${PATCH_GREMLIN_STATE_STALE_SECONDS:-129600}"
@@ -42,9 +43,13 @@ read_state() {
     done < "$file"
 }
 
-read_precheck() {
+read_precheck_one() {
     local file="$1" line key value mode owner expected
-    local parsed_status="" parsed_quorum="" parsed_quorum_ok=""
+    local parsed_status="" parsed_quorum="" parsed_quorum_ok="" parsed_epoch=0
+    PRECHECK_ONE_STATUS=""
+    PRECHECK_ONE_QUORUM=""
+    PRECHECK_ONE_QUORUM_OK=""
+    PRECHECK_ONE_EPOCH=0
     [[ -f "$file" && -r "$file" && ! -L "$file" ]] || return 1
     mode="$(stat -c '%a' -- "$file" 2>/dev/null)" || return 1
     owner="$(stat -c '%u' -- "$file" 2>/dev/null)" || return 1
@@ -64,6 +69,11 @@ read_precheck() {
                     parsed_status="$value"
                 fi
                 ;;
+            precheck_epoch)
+                if [[ "$value" =~ ^[0-9]+$ ]]; then
+                    parsed_epoch="$value"
+                fi
+                ;;
             quorum_status)
                 if [[ "$value" =~ ^(ok|lost|na)$ ]]; then
                     parsed_quorum="$value"
@@ -76,7 +86,27 @@ read_precheck() {
                 ;;
         esac
     done < "$file"
-    case "$parsed_status" in
+    [[ -n "$parsed_status" ]] || return 1
+    PRECHECK_ONE_STATUS="$parsed_status"
+    PRECHECK_ONE_QUORUM="$parsed_quorum"
+    PRECHECK_ONE_QUORUM_OK="$parsed_quorum_ok"
+    PRECHECK_ONE_EPOCH="$parsed_epoch"
+    return 0
+}
+
+read_precheck() {
+    local candidate best_status="" best_quorum="" best_quorum_ok="" best_epoch=-1
+    for candidate in "$PRECHECK_FILE" "$FALLBACK_PRECHECK_FILE"; do
+        if read_precheck_one "$candidate"; then
+            if (( PRECHECK_ONE_EPOCH >= best_epoch )); then
+                best_status="$PRECHECK_ONE_STATUS"
+                best_quorum="$PRECHECK_ONE_QUORUM"
+                best_quorum_ok="$PRECHECK_ONE_QUORUM_OK"
+                best_epoch="$PRECHECK_ONE_EPOCH"
+            fi
+        fi
+    done
+    case "$best_status" in
         ok)
             has_precheck=true
             precheck_ok=1
@@ -86,7 +116,7 @@ read_precheck() {
             precheck_ok=0
             ;;
     esac
-    case "$parsed_quorum" in
+    case "$best_quorum" in
         ok)
             has_quorum=true
             proxmox_quorum=1
@@ -96,7 +126,7 @@ read_precheck() {
             proxmox_quorum=0
             ;;
         "")
-            case "$parsed_quorum_ok" in
+            case "$best_quorum_ok" in
                 1)
                     has_quorum=true
                     proxmox_quorum=1
@@ -185,7 +215,7 @@ held="$(printf '%s\n' "$simulation" | awk '
     END { print count + 0 }
 ')"
 [[ "$held" -gt 0 ]] || held="${held_back_count:-0}"
-read_precheck "$PRECHECK_FILE" || true
+read_precheck || true
 
 now="$(date +%s)"
 reboot=0

@@ -1064,4 +1064,47 @@ EOF
         LOCAL_PUSHOVER_USER=usr456 PUSHOVER_DEVICE='bad&device'
     [ "$status" -ne 0 ]
     [[ "$output" == *"PUSHOVER_DEVICE"* ]]
+
+    # Priority-2 API bounds: retry >= 30, expire <= 10800.
+    default_install LOCAL_DISCORD_WEBHOOK= LOCAL_PUSHOVER_TOKEN=tok123 \
+        LOCAL_PUSHOVER_USER=usr456 LOCAL_PUSHOVER_PRIORITY=2 \
+        LOCAL_PUSHOVER_RETRY=29 LOCAL_PUSHOVER_EXPIRE=3600
+    [ "$status" -ne 0 ]
+    [[ "$output" == *">= 30"* ]]
+
+    default_install LOCAL_DISCORD_WEBHOOK= LOCAL_PUSHOVER_TOKEN=tok123 \
+        LOCAL_PUSHOVER_USER=usr456 LOCAL_PUSHOVER_PRIORITY=2 \
+        LOCAL_PUSHOVER_RETRY=30 LOCAL_PUSHOVER_EXPIRE=10801
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"<= 10800"* ]]
+
+    default_install LOCAL_DISCORD_WEBHOOK= LOCAL_PUSHOVER_TOKEN=tok123 \
+        LOCAL_PUSHOVER_USER=usr456 LOCAL_PUSHOVER_PRIORITY=2 \
+        LOCAL_PUSHOVER_RETRY=30 LOCAL_PUSHOVER_EXPIRE=10800
+    [ "$status" -eq 0 ]
+}
+
+@test "setup: fails closed when dpkg-query Proxmox probe is indeterminate" {
+    fake_dq_err="$SANDBOX/dpkg-query-err"
+    printf '#!/bin/bash\necho "dpkg-query: error: failed to open status file" >&2\nexit 2\n' > "$fake_dq_err"
+    chmod +x "$fake_dq_err"
+
+    install_debian PATCH_GREMLIN_DPKG_QUERY_BIN="$fake_dq_err" \
+        UPDATE_TYPE=all UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=true \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"indeterminate"* ]]
+    [ ! -e "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
+
+    fake_dq_notfound="$SANDBOX/dpkg-query-notfound"
+    printf '#!/bin/bash\necho "dpkg-query: no packages found matching pve-manager" >&2\nexit 1\n' > "$fake_dq_notfound"
+    chmod +x "$fake_dq_notfound"
+
+    install_debian PATCH_GREMLIN_DPKG_QUERY_BIN="$fake_dq_notfound" \
+        UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -eq 0 ]
+    [ -f "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
 }
