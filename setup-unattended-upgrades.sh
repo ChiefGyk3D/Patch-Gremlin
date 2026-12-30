@@ -298,7 +298,7 @@ PROXMOX_DETECTED="no"
 PROXMOX_PROBE_ERR=""
 
 run_dpkg_query_probe() {
-    local bin="$1" out_file err_file dq_out dq_err dq_rc=0
+    local bin="$1" out_file err_file dq_out_raw dq_err_raw dq_out dq_rc=0
     out_file="$(mktemp)"
     err_file="$(mktemp)"
     set +e
@@ -306,22 +306,25 @@ run_dpkg_query_probe() {
     LC_ALL=C "$bin" -W -f='${Status}\n' pve-manager >"$out_file" 2>"$err_file"
     dq_rc=$?
     set -e
-    dq_out="$(<"$out_file")"
-    dq_err="$(<"$err_file")"
+    # Append a sentinel byte so command substitution preserves every trailing newline.
+    dq_out_raw="$(cat "$out_file"; printf 'x')"
+    dq_err_raw="$(cat "$err_file"; printf 'x')"
     rm -f -- "$out_file" "$err_file"
-    dq_out="${dq_out%$'\n'}"
-    dq_err="${dq_err%$'\n'}"
 
     if (( dq_rc == 0 )); then
-        if [[ "$dq_out" =~ ^(install|hold)[[:space:]]+(ok|reinstreq)[[:space:]]+(installed|unpacked|half-configured|half-installed|triggers-awaited|triggers-pending)$ ]]; then
+        dq_out="${dq_out_raw%x}"
+        if [[ "$dq_out" == *$'\n' ]]; then
+            dq_out="${dq_out%$'\n'}"
+        fi
+        if [[ "$dq_out" != *$'\n'* && "$dq_out" =~ ^(install|hold)[[:space:]]+(ok|reinstreq)[[:space:]]+(installed|unpacked|half-configured|half-installed|triggers-awaited|triggers-pending)$ ]]; then
             PROXMOX_DETECTED="yes"
-        elif [[ "$dq_out" =~ ^(deinstall|purge|unknown)[[:space:]]+ok[[:space:]]+(not-installed|config-files)$ ]]; then
+        elif [[ "$dq_out" != *$'\n'* && "$dq_out" =~ ^(deinstall|purge|unknown)[[:space:]]+ok[[:space:]]+(not-installed|config-files)$ ]]; then
             PROXMOX_DETECTED="no"
         else
             PROXMOX_DETECTED="indeterminate"
             PROXMOX_PROBE_ERR="unexpected dpkg-query status output"
         fi
-    elif (( dq_rc == 1 )) && [[ -z "$dq_out" && "$dq_err" == "dpkg-query: no packages found matching pve-manager" ]]; then
+    elif (( dq_rc == 1 )) && [[ "$dq_out_raw" == "x" && "$dq_err_raw" == $'dpkg-query: no packages found matching pve-manager\nx' ]]; then
         PROXMOX_DETECTED="no"
     else
         PROXMOX_DETECTED="indeterminate"

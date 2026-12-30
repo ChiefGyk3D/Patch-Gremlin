@@ -1136,6 +1136,19 @@ EOF
     printf '#!/bin/bash\necho "dpkg-query: no packages found matching pve-manager" >&2\nexit 1\n' > "$fake_dq_notfound"
     chmod +x "$fake_dq_notfound"
 
+    # Extra blank stderr line on exit 1 must still fail closed as indeterminate.
+    fake_dq_extra_nl="$SANDBOX/dpkg-query-extra-nl"
+    printf '#!/bin/bash\nprintf "dpkg-query: no packages found matching pve-manager\\n\\n" >&2\nexit 1\n' > "$fake_dq_extra_nl"
+    chmod +x "$fake_dq_extra_nl"
+
+    install_debian PATCH_GREMLIN_DPKG_QUERY_BIN="$fake_dq_extra_nl" \
+        UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"indeterminate"* ]]
+    [ ! -e "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
+
     install_debian PATCH_GREMLIN_DPKG_QUERY_BIN="$fake_dq_notfound" \
         UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
         SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
