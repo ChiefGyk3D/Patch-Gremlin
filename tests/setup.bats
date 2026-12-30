@@ -1121,7 +1121,7 @@ EOF
     [ ! -e "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
 
     fake_dq_err="$SANDBOX/dpkg-query-err"
-    printf '#!/bin/bash\necho "dpkg-query: error: failed to open status file" >&2\nexit 2\n' > "$fake_dq_err"
+    printf '#!/bin/bash\necho "dpkg-query: error: failed to open status file" >&2\necho "dpkg-query: no packages found matching pve-manager" >&2\nexit 2\n' > "$fake_dq_err"
     chmod +x "$fake_dq_err"
 
     install_debian PATCH_GREMLIN_DPKG_QUERY_BIN="$fake_dq_err" \

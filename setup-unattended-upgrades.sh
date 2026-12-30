@@ -303,13 +303,14 @@ run_dpkg_query_probe() {
     err_file="$(mktemp)"
     set +e
     # shellcheck disable=SC2016 # ${Status} is dpkg-query's format token, kept literal
-    "$bin" -W -f='${Status}\n' pve-manager >"$out_file" 2>"$err_file"
+    LC_ALL=C "$bin" -W -f='${Status}\n' pve-manager >"$out_file" 2>"$err_file"
     dq_rc=$?
     set -e
     dq_out="$(<"$out_file")"
     dq_err="$(<"$err_file")"
     rm -f -- "$out_file" "$err_file"
     dq_out="${dq_out%$'\n'}"
+    dq_err="${dq_err%$'\n'}"
 
     if (( dq_rc == 0 )); then
         if [[ "$dq_out" =~ ^(install|hold)[[:space:]]+(ok|reinstreq)[[:space:]]+(installed|unpacked|half-configured|half-installed|triggers-awaited|triggers-pending)$ ]]; then
@@ -320,7 +321,7 @@ run_dpkg_query_probe() {
             PROXMOX_DETECTED="indeterminate"
             PROXMOX_PROBE_ERR="unexpected dpkg-query status output"
         fi
-    elif [[ -z "$dq_out" && "$dq_err" == *"no packages found matching pve-manager"* ]]; then
+    elif (( dq_rc == 1 )) && [[ -z "$dq_out" && "$dq_err" == "dpkg-query: no packages found matching pve-manager" ]]; then
         PROXMOX_DETECTED="no"
     else
         PROXMOX_DETECTED="indeterminate"
