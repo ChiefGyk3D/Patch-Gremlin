@@ -42,7 +42,8 @@ p() { printf '%s%s' "$PG_ROOT" "$1"; }
 # Write a file, creating parents, with an explicit mode.
 write_file() {
     local path mode tmp
-    path="$(p "$1")"; mode="$2"
+    path="$(p "$1")"
+    mode="$2"
     mkdir -p "$(dirname "$path")"
     # Populate a private sibling, set the final mode, then rename it over the
     # destination. Readers see either the complete old file or the complete
@@ -176,7 +177,8 @@ validate_timezone() {
 # Add HH:MM + minutes, wrapping past midnight.
 time_plus_minutes() {
     local hhmm="$1" add="$2" h m total
-    h="${hhmm%%:*}"; m="${hhmm##*:}"
+    h="${hhmm%%:*}"
+    m="${hhmm##*:}"
     total=$(((10#$h * 60 + 10#$m + add) % 1440))
     printf '%02d:%02d' $((total / 60)) $((total % 60))
 }
@@ -213,7 +215,7 @@ load_config_file() {
     say "Loading configuration from $config_file"
 
     while IFS= read -r line; do
-        line="${line#"${line%%[![:space:]]*}"}"          # ltrim
+        line="${line#"${line%%[![:space:]]*}"}" # ltrim
         [[ -z "$line" || "$line" == \#* ]] && continue
         line="${line#export }"
         [[ "$line" == *=* ]] || continue
@@ -650,7 +652,7 @@ upgrade_type = ${upgrade_type}
 random_sleep = 0
 download_updates = yes
 apply_updates = yes
-reboot = $( [[ "$AUTO_REBOOT" == "true" ]] && echo "when-needed" || echo "never" )
+reboot = $([[ "$AUTO_REBOOT" == "true" ]] && echo "when-needed" || echo "never")
 
 [emitters]
 emit_via = stdio

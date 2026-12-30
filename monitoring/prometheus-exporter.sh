@@ -24,7 +24,8 @@ read_state() {
     [[ -r "$file" && ! -L "$file" ]] || return 1
     mode="$(stat -c '%a' "$file" 2>/dev/null)" || return 1
     owner="$(stat -c '%u' "$file" 2>/dev/null)" || return 1
-    expected_owner=0; [[ $(id -u) -eq 0 ]] || expected_owner="$(id -u)"
+    expected_owner=0
+    [[ $(id -u) -eq 0 ]] || expected_owner="$(id -u)"
     (((8#$mode & 022) == 0)) || return 1
     [[ "$owner" == "$expected_owner" ]] || return 1
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -42,7 +43,11 @@ read_state() {
 }
 [[ ! -r "$STATE_DIR/state" ]] || read_state "$STATE_DIR/state" || true
 
-num() { local v="${1:-0}"; v="${v//[^0-9]/}"; printf '%s' "${v:-0}"; }
+num() {
+    local v="${1:-0}"
+    v="${v//[^0-9]/}"
+    printf '%s' "${v:-0}"
+}
 
 health=0
 if [[ -x "$HEALTH_SCRIPT" ]] && "$HEALTH_SCRIPT" --quiet &>/dev/null; then

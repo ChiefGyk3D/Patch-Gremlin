@@ -126,7 +126,8 @@ read_state() {
     [[ -r "$file" && ! -L "$file" ]] || return 1
     mode="$(stat -c '%a' "$file" 2>/dev/null)" || return 1
     owner="$(stat -c '%u' "$file" 2>/dev/null)" || return 1
-    expected_owner=0; [[ $(id -u) -eq 0 ]] || expected_owner="$(id -u)"
+    expected_owner=0
+    [[ $(id -u) -eq 0 ]] || expected_owner="$(id -u)"
     (((8#$mode & 022) == 0)) || return 1
     [[ "$owner" == "$expected_owner" ]] || return 1
     while IFS= read -r line || [[ -n "$line" ]]; do

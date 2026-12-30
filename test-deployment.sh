@@ -59,10 +59,22 @@ done
 
 # Plain assignment, not ((PASSED++)) - post-increment returns the OLD value,
 # so the first ((x++)) returns status 1 and kills the script under `set -e`.
-pass() { PASSED=$((PASSED + 1)); echo -e "${GREEN}✓${NC} $*"; }
-fail() { FAILED=$((FAILED + 1)); echo -e "${RED}✗${NC} $*"; }
-skip() { SKIPPED=$((SKIPPED + 1)); echo -e "${YELLOW}·${NC} $* (skipped)"; }
-head2() { echo ""; echo -e "${BLUE}═══ $* ═══${NC}"; }
+pass() {
+    PASSED=$((PASSED + 1))
+    echo -e "${GREEN}✓${NC} $*"
+}
+fail() {
+    FAILED=$((FAILED + 1))
+    echo -e "${RED}✗${NC} $*"
+}
+skip() {
+    SKIPPED=$((SKIPPED + 1))
+    echo -e "${YELLOW}·${NC} $* (skipped)"
+}
+head2() {
+    echo ""
+    echo -e "${BLUE}═══ $* ═══${NC}"
+}
 
 echo -e "${BLUE}╔═══════════════════════════════════════════════════════╗${NC}"
 echo -e "${BLUE}║      Patch Gremlin Deployment Test v${PATCH_GREMLIN_VERSION}             ║${NC}"
@@ -77,9 +89,13 @@ fi
 head2 "Environment"
 # ---------------------------------------------------------------------------
 if [[ -f /etc/debian_version ]]; then
-    OS_TYPE=debian; UPDATE_TIMER=apt-daily-upgrade.timer; UPGRADE_UNIT=apt-daily-upgrade.service
+    OS_TYPE=debian
+    UPDATE_TIMER=apt-daily-upgrade.timer
+    UPGRADE_UNIT=apt-daily-upgrade.service
 elif [[ -f /etc/redhat-release ]] || [[ -f /etc/system-release ]]; then
-    OS_TYPE=rhel; UPDATE_TIMER=dnf-automatic.timer; UPGRADE_UNIT=dnf-automatic.service
+    OS_TYPE=rhel
+    UPDATE_TIMER=dnf-automatic.timer
+    UPGRADE_UNIT=dnf-automatic.service
 else
     echo -e "${RED}Unsupported OS${NC}" >&2
     exit 2
@@ -190,7 +206,8 @@ if [[ "$OS_TYPE" == "debian" ]]; then
     echo "  Upgradable packages: ${upgradable:-0}"
 else
     # dnf check-update exits 100 when updates exist - not an error.
-    out="$(dnf check-update -q 2>/dev/null)"; rc=$?
+    out="$(dnf check-update -q 2>/dev/null)"
+    rc=$?
     if [[ $rc -eq 0 || $rc -eq 100 ]]; then
         upgradable="$(printf '%s\n' "$out" | grep -cvE '^(Last metadata|Obsoleting|Security:|$)' || true)"
         upgradable="${upgradable//[^0-9]/}"

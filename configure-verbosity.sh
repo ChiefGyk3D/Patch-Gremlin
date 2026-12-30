@@ -111,7 +111,10 @@ if [[ -z "$TARGET" ]]; then
     read -rp "Enter choice [1-3] (default: 1): " choice || choice=""
     case "$choice" in
         2) TARGET="true" ;;
-        3) echo "Cancelled."; exit 0 ;;
+        3)
+            echo "Cancelled."
+            exit 0
+            ;;
         *) TARGET="false" ;;
     esac
 fi
@@ -138,7 +141,10 @@ backup() {
 
 set_directive() {
     local file="$1" key="$2" value="$3" quoted="$4"
-    [[ -f "$file" ]] || { echo -e "${RED}✗${NC} $file not found"; return 1; }
+    [[ -f "$file" ]] || {
+        echo -e "${RED}✗${NC} $file not found"
+        return 1
+    }
     # Drop any commented-out copies so the active setting is unambiguous.
     sed -i "\\|^[[:space:]]*//[[:space:]]*${key}|d" "$file"
     if grep -q "^[[:space:]]*${key}" "$file"; then

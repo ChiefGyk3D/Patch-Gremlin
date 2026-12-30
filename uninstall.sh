@@ -20,7 +20,10 @@ KEEP_BACKUPS="${KEEP_BACKUPS:-true}"
 p() { printf '%s%s' "$PG_ROOT" "$1"; }
 say() { echo -e "$*"; }
 ok() { echo -e "  ${GREEN}✓${NC} $*"; }
-die() { echo -e "${RED}Error: $*${NC}" >&2; exit 1; }
+die() {
+    echo -e "${RED}Error: $*${NC}" >&2
+    exit 1
+}
 
 run_systemctl() {
     if [[ -n "$PG_ROOT" ]]; then
@@ -84,7 +87,10 @@ if [[ "$NON_INTERACTIVE" != "true" && -t 0 ]]; then
     read -rp "Enter choice [1-3] (default: 1): " choice || choice=""
     case "$choice" in
         2) REMOVE_UPDATE_SYSTEM=true ;;
-        3) echo "Cancelled."; exit 0 ;;
+        3)
+            echo "Cancelled."
+            exit 0
+            ;;
     esac
 fi
 

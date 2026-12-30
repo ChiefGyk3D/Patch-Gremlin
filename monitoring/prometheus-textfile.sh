@@ -110,7 +110,8 @@ held="$(printf '%s\n' "$simulation" | awk '
     END { print count + 0 }
 ')"
 [[ "$held" -gt 0 ]] || held="${held_back_count:-0}"
-reboot=0; [[ -e "$REBOOT_FILE" ]] && reboot=1
+reboot=0
+[[ -e "$REBOOT_FILE" ]] && reboot=1
 reboot_packages=0
 if [[ -r "$REBOOT_PKGS_FILE" ]]; then
     reboot_packages="$(awk 'NF { count++ } END { print count + 0 }' "$REBOOT_PKGS_FILE")"
@@ -137,7 +138,10 @@ validate_textfile_dir() {
 }
 
 validate_textfile_dir || exit 1
-[[ ! -L "$OUTPUT_FILE" ]] || { echo "Refusing symlinked Prometheus output file" >&2; exit 1; }
+[[ ! -L "$OUTPUT_FILE" ]] || {
+    echo "Refusing symlinked Prometheus output file" >&2
+    exit 1
+}
 umask 022
 tmp="$(mktemp "$TEXTFILE_DIR/.patch_gremlin.prom.tmp.XXXXXX")" || exit 1
 trap 'rm -f "$tmp"' EXIT
@@ -156,7 +160,8 @@ exec 3>"$tmp" || exit 1
     echo "node_reboot_required $reboot"
     echo "patch_gremlin_reboot_required_packages $reboot_packages"
     for status in updated none failed unknown; do
-        value=0; [[ "$last_status" == "$status" ]] && value=1
+        value=0
+        [[ "$last_status" == "$status" ]] && value=1
         printf 'patch_gremlin_last_run_status{status="%s"} %s\n' "$status" "$value"
     done
 } >&3
