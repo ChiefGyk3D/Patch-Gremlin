@@ -192,12 +192,11 @@ run_precheck() {
 }
 
 @test "precheck: falls back to runtime dir when primary state dir is unwritable" {
-    mkdir -p "$SANDBOX/ro-state"
-    chmod 555 "$SANDBOX/ro-state"
-    run_precheck PATCH_GREMLIN_STATE_DIR="$SANDBOX/ro-state" STUB_ROOT_AVAIL_MIB=100 PATCH_GREMLIN_MIN_ROOT_MIB=2048
-    chmod 755 "$SANDBOX/ro-state"
+    # A path beneath a regular file cannot be created or written even as root.
+    : > "$SANDBOX/state-blocker"
+    run_precheck PATCH_GREMLIN_STATE_DIR="$SANDBOX/state-blocker/state" STUB_ROOT_AVAIL_MIB=100 PATCH_GREMLIN_MIN_ROOT_MIB=2048
     [ "$status" -ne 0 ]
-    [ ! -e "$SANDBOX/ro-state/precheck" ]
+    [ ! -e "$SANDBOX/state-blocker/state/precheck" ]
     [ -f "$SANDBOX/run/precheck" ]
     [ "$(stat -c '%a' "$SANDBOX/run/precheck")" = "600" ]
     grep -Fxq 'precheck_status=blocked' "$SANDBOX/run/precheck"
