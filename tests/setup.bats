@@ -691,6 +691,27 @@ EOF
     [ ! -e "$ROOTDIR/etc/systemd/system/update-notifier.service" ]
 }
 
+@test "setup: refuses writable or sticky events parent, writable target, and oversized EVENTS_MAX_BYTES" {
+    mkdir -p "$ROOTDIR/var/log/patch-gremlin"
+    chmod 777 "$ROOTDIR/var/log/patch-gremlin"
+    default_install ENABLE_EVENTS=true EVENTS_FILE=/var/log/patch-gremlin/events.jsonl
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"unsafe permissions"* ]]
+
+    chmod 750 "$ROOTDIR/var/log/patch-gremlin"
+    : > "$ROOTDIR/var/log/patch-gremlin/events.jsonl"
+    chmod 666 "$ROOTDIR/var/log/patch-gremlin/events.jsonl"
+    default_install ENABLE_EVENTS=true EVENTS_FILE=/var/log/patch-gremlin/events.jsonl
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"unsafe permissions"* ]]
+
+    chmod 600 "$ROOTDIR/var/log/patch-gremlin/events.jsonl"
+    default_install ENABLE_EVENTS=true EVENTS_FILE=/var/log/patch-gremlin/events.jsonl \
+        EVENTS_MAX_BYTES=18446744073709551616
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"EVENTS_MAX_BYTES"* ]]
+}
+
 @test "setup: rejects insecure health-check URL and incomplete Pushover credentials" {
     default_install LOCAL_DISCORD_WEBHOOK= LOCAL_HEALTHCHECK_PING_URL=http://example.invalid/ping
     [ "$status" -ne 0 ]; [[ "$output" == *'must use HTTPS'* ]]

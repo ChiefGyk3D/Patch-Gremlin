@@ -372,6 +372,41 @@ EOF
         PATCH_GREMLIN_APT_POLICY_FILE="$policy" \
         bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
     [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 0' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
+
+    # When all pending packages have valid rows and pve-manager also carries a
+    # malformed Proxmox line, the malformed line is never trusted.
+    policy_valid="$SANDBOX/policy-valid"
+    cat > "$policy_valid" <<'EOF'
+base-files:
+  Candidate: 13.8+deb13u2
+  Version table:
+     13.8+deb13u2 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+linux-libc-dev:
+  Candidate: 6.12.57-1
+  Version table:
+     6.12.57-1 500
+        500 http://security.debian.org/debian-security trixie-security/main amd64 Packages
+hostile-name:
+  Candidate: 2
+  Version table:
+     2 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+pve-manager:
+  Candidate: 9.0.10
+  Version table:
+     9.0.10 500
+        500 http://download.proxmox.com/debian/pve trixie/pve-no-subscription amd64 Packages extra
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+EOF
+    run env PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-simulation-policy.txt" \
+        PATCH_GREMLIN_APT_POLICY_FILE="$policy_valid" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 1' "$out/patch_gremlin.prom"
     grep -Fxq 'patch_gremlin_pending_packages{kind="proxmox"} 0' "$out/patch_gremlin.prom"
 }
 
@@ -608,6 +643,39 @@ EOF
     grep -Fxq 'patch_gremlin_collector_success 0' "$out/patch_gremlin.prom"
     refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
     refute grep -q '^patch_gremlin_held_back_packages' "$out/patch_gremlin.prom"
+}
+
+@test "prometheus textfile: empty or incomplete apt-cache policy output fails closed" {
+    out="$SANDBOX/textfiles"; mkdir -p "$out"
+    empty_pol="$SANDBOX/empty-policy.txt"
+    : > "$empty_pol"
+    run env PATCH_GREMLIN_STATE_DIR="$SANDBOX/missing" \
+        PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-simulation.txt" \
+        PATCH_GREMLIN_APT_POLICY_FILE="$empty_pol" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 0' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_held_back_packages' "$out/patch_gremlin.prom"
+}
+
+@test "prometheus textfile: invalid non-security release file fails closed alongside security release" {
+    out="$SANDBOX/textfiles"; mixed="$SANDBOX/mixed-lists"
+    mkdir -p "$out" "$mixed"
+    : > "$mixed/security.debian.org_debian-security_dists_bookworm-security_InRelease"
+    : > "$SANDBOX/sym-target"
+    ln -s "$SANDBOX/sym-target" "$mixed/deb.debian.org_debian_dists_bookworm_InRelease"
+
+    run env PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_LISTS_DIR="$mixed" \
+        PATCH_GREMLIN_APT_STAMP_FILE="$SANDBOX/no-such-stamp" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 0' "$out/patch_gremlin.prom"
+    grep -Fxq 'patch_gremlin_apt_lists_timestamp_seconds 0' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
 }
 
 @test "prometheus textfile: classifies Ubuntu security and ESM origins alongside Debian and Proxmox" {

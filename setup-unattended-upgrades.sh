@@ -805,9 +805,10 @@ install_scripts() {
 
 # Validate and pre-create a root-managed directory referenced by systemd
 # ReadWritePaths= so the service never fails with 226/NAMESPACE. Refuses any
-# symlink component or non-directory target under PG_ROOT (or / when live).
+# symlink component, non-directory target, untrusted owner, or group/world-
+# writable/sticky permissions on an existing directory under PG_ROOT (or /).
 validate_managed_dir() {
-    local raw_path="$1" label="$2" target cur comp
+    local raw_path="$1" label="$2" target cur comp owner mode
     local -a parts=()
     [[ "$raw_path" == /* ]] || die "$label must be an absolute path (got '$raw_path')"
     reject_control_chars "$label" "$raw_path"
@@ -832,6 +833,18 @@ validate_managed_dir() {
     if [[ -e "$target" && ! -d "$target" ]]; then
         die "$target exists and is not a directory; refusing to use it for $label"
     fi
+    if [[ -d "$target" ]]; then
+        owner="$(stat -c '%u' -- "$target" 2>/dev/null)" || die "Cannot inspect owner of $target"
+        mode="$(stat -c '%a' -- "$target" 2>/dev/null)" || die "Cannot inspect mode of $target"
+        if [[ $EUID -eq 0 ]]; then
+            [[ "$owner" == "0" ]] || die "$target must be owned by root for $label"
+        elif [[ "$owner" != "0" && "$owner" != "$EUID" ]]; then
+            die "$target has an unexpected owner for $label"
+        fi
+        if (( (8#$mode & 8#1022) != 0 )); then
+            die "$target has unsafe permissions ($mode); refusing to use it for $label"
+        fi
+    fi
 }
 
 ensure_managed_dir() {
@@ -848,7 +861,7 @@ ensure_managed_dir() {
 }
 
 validate_events_path() {
-    local raw_file="$1" parent target
+    local raw_file="$1" parent target owner mode
     [[ "$raw_file" == /* ]] || die "EVENTS_FILE must be an absolute path (got '$raw_file')"
     reject_control_chars "EVENTS_FILE" "$raw_file"
     [[ ! "$raw_file" =~ [[:space:]] ]] || die "EVENTS_FILE must not contain whitespace"
@@ -860,8 +873,18 @@ validate_events_path() {
     if [[ -L "$target" ]]; then
         die "$target is a symlink; refusing to use it as EVENTS_FILE"
     fi
-    if [[ -d "$target" ]]; then
-        die "$target is a directory; refusing to use it as EVENTS_FILE"
+    if [[ -e "$target" ]]; then
+        [[ -f "$target" ]] || die "$target exists and is not a regular file; refusing to use it as EVENTS_FILE"
+        owner="$(stat -c '%u' -- "$target" 2>/dev/null)" || die "Cannot inspect owner of $target"
+        mode="$(stat -c '%a' -- "$target" 2>/dev/null)" || die "Cannot inspect mode of $target"
+        if [[ $EUID -eq 0 ]]; then
+            [[ "$owner" == "0" ]] || die "$target must be owned by root for EVENTS_FILE"
+        elif [[ "$owner" != "0" && "$owner" != "$EUID" ]]; then
+            die "$target has an unexpected owner for EVENTS_FILE"
+        fi
+        if (( (8#$mode & 8#022) != 0 )); then
+            die "$target has unsafe permissions ($mode); refusing to use it as EVENTS_FILE"
+        fi
     fi
 }
 
@@ -870,6 +893,13 @@ ensure_events_dir() {
     validate_events_path "$raw_file"
     parent="$(dirname "$raw_file")"
     ensure_managed_dir "$parent" 0750 "EVENTS_FILE parent directory"
+}
+
+valid_events_max_bytes() {
+    local val="$1"
+    [[ "$val" =~ ^[1-9][0-9]*$ ]] || return 1
+    (( ${#val} <= 10 )) || return 1
+    (( val <= 1073741824 )) || return 1
 }
 
 # Dedicated home for the Doppler CLI (it writes config and cache under HOME).
@@ -1150,7 +1180,7 @@ gather_settings() {
     [[ "$ENABLE_HEARTBEAT" =~ ^(true|false)$ ]] || die "ENABLE_HEARTBEAT must be true or false"
     [[ "$ENABLE_PROMETHEUS" =~ ^(true|false)$ ]] || die "ENABLE_PROMETHEUS must be true or false"
     [[ "$ENABLE_EVENTS" =~ ^(true|false)$ ]] || die "ENABLE_EVENTS must be true or false"
-    [[ "$EVENTS_MAX_BYTES" =~ ^[1-9][0-9]*$ ]] || die "EVENTS_MAX_BYTES must be a positive integer"
+    valid_events_max_bytes "$EVENTS_MAX_BYTES" || die "EVENTS_MAX_BYTES must be an integer between 1 and 1073741824"
     if [[ "$ENABLE_PROMETHEUS" == true ]]; then
         if [[ "$PROMETHEUS_TEXTFILE_DIR" != "/" ]]; then
             PROMETHEUS_TEXTFILE_DIR="${PROMETHEUS_TEXTFILE_DIR%/}"

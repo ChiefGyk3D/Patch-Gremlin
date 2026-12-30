@@ -38,6 +38,14 @@ EVENTS_FILE="${PATCH_GREMLIN_EVENTS_FILE:-}"
 # the environment of the Doppler CLI process only.
 if [[ -n "${DOPPLER_TOKEN+x}" ]]; then export -n DOPPLER_TOKEN; fi
 EVENTS_MAX_BYTES="${PATCH_GREMLIN_EVENTS_MAX_BYTES:-1048576}"
+readonly EVENTS_MAX_BYTES_LIMIT=1073741824
+
+valid_events_max_bytes() {
+    local val="$1"
+    [[ "$val" =~ ^[1-9][0-9]*$ ]] || return 1
+    (( ${#val} <= 10 )) || return 1
+    (( val <= EVENTS_MAX_BYTES_LIMIT )) || return 1
+}
 
 # Discord embed colours
 readonly COLOR_GREEN=5814783
@@ -1131,7 +1139,7 @@ load_secrets() {
                     fi
                     ;;
                 PATCH_GREMLIN_EVENTS_MAX_BYTES)
-                    if [[ ! "$value" =~ ^[1-9][0-9]*$ ]]; then
+                    if ! valid_events_max_bytes "$value"; then
                         log "WARNING: ignoring invalid PATCH_GREMLIN_EVENTS_MAX_BYTES in $ENV_FILE"
                         continue
                     fi
@@ -1260,26 +1268,106 @@ event_json() {
 
 write_event() {
     [[ -n "$EVENTS_FILE" && "$DRY_RUN" != true ]] || return 0
-    local dir line max_bytes
-    if [[ -L "$EVENTS_FILE" ]]; then
-        log "WARNING: refusing symlinked SIEM events file"
+    local dir base line max_bytes expected_uid
+    if [[ "$EVENTS_FILE" != /* || "$EVENTS_FILE" =~ [[:cntrl:]] || "$EVENTS_FILE" == */ ]]; then
+        log "WARNING: refusing invalid SIEM events file path"
         return 0
     fi
     dir="$(dirname "$EVENTS_FILE")"
+    base="$(basename "$EVENTS_FILE")"
     if [[ -L "$dir" ]]; then
         log "WARNING: refusing symlinked SIEM events directory"
         return 0
     fi
-    mkdir -p "$dir" 2>/dev/null || { log "WARNING: cannot create SIEM events directory"; return 0; }
+    if [[ ! -d "$dir" ]]; then
+        if [[ $EUID -eq 0 ]]; then
+            install -d -m 0750 -o root -g root -- "$dir" 2>/dev/null || { log "WARNING: cannot create SIEM events directory"; return 0; }
+        else
+            install -d -m 0750 -- "$dir" 2>/dev/null || { log "WARNING: cannot create SIEM events directory"; return 0; }
+        fi
+    fi
     max_bytes="$EVENTS_MAX_BYTES"
-    if [[ ! "$max_bytes" =~ ^[1-9][0-9]*$ ]]; then
+    if ! valid_events_max_bytes "$max_bytes"; then
+        log "WARNING: ignoring invalid EVENTS_MAX_BYTES; using default 1048576"
         max_bytes=1048576
     fi
-    if [[ -f "$EVENTS_FILE" ]] && (( $(stat -c '%s' "$EVENTS_FILE" 2>/dev/null || echo 0) >= max_bytes )); then
-        mv -f "$EVENTS_FILE" "$EVENTS_FILE.1" 2>/dev/null || true
+    expected_uid=0
+    if [[ $(id -u) -ne 0 ]]; then
+        expected_uid="$(id -u)"
     fi
-    line="$(event_json)"; printf '%s\n' "$line" >> "$EVENTS_FILE" 2>/dev/null || { log "WARNING: cannot append SIEM event"; return 0; }
-    chmod 600 "$EVENTS_FILE" 2>/dev/null || true
+    line="$(event_json)"
+    if ! command -v python3 >/dev/null 2>&1; then
+        log "WARNING: python3 required for safe no-follow SIEM event writes"
+        return 0
+    fi
+    if ! printf '%s\n' "$line" | python3 -I -c '
+import os
+import stat
+import sys
+
+dir_path, base, max_bytes_s, expected_uid_s = sys.argv[1:5]
+max_bytes = int(max_bytes_s)
+expected_uid = int(expected_uid_s)
+payload = sys.stdin.buffer.read()
+
+dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+try:
+    dir_fd = os.open(dir_path, dir_flags)
+except OSError as exc:
+    sys.stderr.write(f"open dir failed: {exc}\n")
+    sys.exit(1)
+
+fd = -1
+try:
+    dst = os.fstat(dir_fd)
+    if not stat.S_ISDIR(dst.st_mode):
+        sys.exit(1)
+    if dst.st_uid != expected_uid:
+        sys.stderr.write("events directory owner mismatch\n")
+        sys.exit(1)
+    if (dst.st_mode & 0o1022) != 0:
+        sys.stderr.write("events directory permissions are writable or sticky\n")
+        sys.exit(1)
+
+    open_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
+    fd = os.open(base, open_flags, 0o600, dir_fd=dir_fd)
+    fst = os.fstat(fd)
+    if not stat.S_ISREG(fst.st_mode) or fst.st_uid != expected_uid or (fst.st_mode & 0o022) != 0:
+        sys.stderr.write("events file failed safety checks\n")
+        sys.exit(1)
+
+    if fst.st_size >= max_bytes:
+        backup = base + ".1"
+        try:
+            bst = os.lstat(backup, dir_fd=dir_fd)
+        except FileNotFoundError:
+            bst = None
+        if bst is not None:
+            if not stat.S_ISREG(bst.st_mode) or stat.S_ISLNK(bst.st_mode):
+                sys.stderr.write("events backup path is unsafe\n")
+                sys.exit(1)
+        os.replace(base, backup, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        os.close(fd)
+        fd = -1
+        fd = os.open(base, open_flags, 0o600, dir_fd=dir_fd)
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or fst.st_uid != expected_uid or (fst.st_mode & 0o022) != 0:
+            sys.stderr.write("rotated events file failed safety checks\n")
+            sys.exit(1)
+
+    os.fchmod(fd, 0o600)
+    view = memoryview(payload)
+    written = 0
+    while written < len(view):
+        written += os.write(fd, view[written:])
+finally:
+    if fd >= 0:
+        os.close(fd)
+    os.close(dir_fd)
+' "$dir" "$base" "$max_bytes" "$expected_uid"; then
+        log "WARNING: refusing to append SIEM event to unsafe path"
+        return 0
+    fi
     local log_host log_rid
     log_host="${HOST_NAME:-unknown}"; log_host="${log_host//[^A-Za-z0-9._-]/_}"
     log_rid="${RUN_ID:-unknown}"; log_rid="${log_rid//[^A-Za-z0-9._-]/_}"

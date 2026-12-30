@@ -71,8 +71,8 @@ apt_lists_ok=false
 effective_lists_mtime=0
 
 check_apt_lists_freshness() {
-    local f base mtime lists_mtime=0 stamp_mtime=0
-    local -a sec_files=() all_files=() target_files=()
+    local f base mtime all_mtime=0 sec_mtime=0 lists_mtime=0 stamp_mtime=0
+    local -a all_files=()
 
     if [[ -z "$APT_LISTS_DIR" || ! -d "$APT_LISTS_DIR" || -L "$APT_LISTS_DIR" || ! -r "$APT_LISTS_DIR" || ! -x "$APT_LISTS_DIR" ]]; then
         return 1
@@ -81,23 +81,13 @@ check_apt_lists_freshness() {
     for f in "$APT_LISTS_DIR"/*_InRelease "$APT_LISTS_DIR"/*_Release; do
         [[ -e "$f" || -L "$f" ]] || continue
         all_files+=("$f")
-        base="$(basename -- "$f")"
-        if [[ "$base" == *-security* ]]; then
-            sec_files+=("$f")
-        fi
     done
 
-    if (( ${#sec_files[@]} > 0 )); then
-        target_files=("${sec_files[@]}")
-    else
-        target_files=("${all_files[@]}")
-    fi
-
-    if (( ${#target_files[@]} == 0 )); then
+    if (( ${#all_files[@]} == 0 )); then
         return 1
     fi
 
-    for f in "${target_files[@]}"; do
+    for f in "${all_files[@]}"; do
         if [[ -L "$f" || ! -f "$f" || ! -r "$f" ]]; then
             return 1
         fi
@@ -105,10 +95,22 @@ check_apt_lists_freshness() {
         if [[ ! "$mtime" =~ ^[0-9]+$ ]] || (( mtime <= 0 || mtime > now + 60 )); then
             return 1
         fi
-        if (( lists_mtime == 0 || mtime < lists_mtime )); then
-            lists_mtime="$mtime"
+        if (( all_mtime == 0 || mtime < all_mtime )); then
+            all_mtime="$mtime"
+        fi
+        base="$(basename -- "$f")"
+        if [[ "$base" == *-security* ]]; then
+            if (( sec_mtime == 0 || mtime < sec_mtime )); then
+                sec_mtime="$mtime"
+            fi
         fi
     done
+
+    if (( sec_mtime > 0 )); then
+        lists_mtime="$sec_mtime"
+    else
+        lists_mtime="$all_mtime"
+    fi
 
     if [[ -n "$APT_STAMP_FILE" ]]; then
         if [[ -L "$APT_STAMP_FILE" ]]; then
@@ -194,71 +196,86 @@ pending_proxmox=0
 held=0
 
 if [[ "$apt_lists_ok" == true && "$apt_ok" == true && "$policy_ok" == true ]]; then
-    collector_success=1
-
-    # Accept only the stock apt-cache policy shape. Classification uses the
-    # candidate version's exact repository row and exact repository host; package
-    # text is data throughout and is never evaluated as shell input.
-    while IFS=$'\t' read -r package kind; do
-        [[ -n "$package" && ${pending_candidates[$package]+present} ]] || continue
-        case "$kind" in
-            proxmox|security)
-                candidate_kind["$package"]="$kind"
-                ;;
-            other)
+    policy_parsed_ok=true
+    if (( pending_all > 0 )); then
+        # Accept only the stock apt-cache policy shape. Classification uses the
+        # candidate version's exact repository row and exact repository host;
+        # package text is data throughout and is never evaluated as shell input.
+        policy_rows=""
+        if ! policy_rows="$(printf '%s\n' "$policy" | awk '
+            function reset() { pkg=""; candidate=""; matched=0 }
+            /^[a-z0-9][a-z0-9+.-]*(:[a-z0-9]+)?:$/ {
+                reset(); pkg=substr($0, 1, length($0)-1); next
+            }
+            pkg != "" && $1 == "Candidate:" && NF == 2 { candidate=$2; next }
+            pkg != "" && candidate != "" && NF == 2 && $2 ~ /^[0-9]+$/ {
+                matched = ($1 == candidate) ? 1 : 0
+                next
+            }
+            pkg != "" && candidate != "" && NF == 3 && $1 == "***" && $3 ~ /^[0-9]+$/ {
+                matched = ($2 == candidate) ? 1 : 0
+                next
+            }
+            matched && NF == 5 && $1 ~ /^[0-9]+$/ && $2 ~ /^https?:\/\/[^[:space:]]+$/ &&
+                $3 ~ /^[a-z0-9.+_-]+\/[a-z0-9.+_-]+$/ && $4 ~ /^[a-z0-9]+$/ && $5 == "Packages" {
+                kind="other"
+                if ($2 ~ /^https?:\/\/(download|enterprise)\.proxmox\.com\//) kind="proxmox"
+                else if ($2 ~ /^https?:\/\/security\.debian\.org\// && $3 ~ /-security\//) kind="security"
+                else if ($2 ~ /^https?:\/\/(security|ports|archive|esm)\.ubuntu\.com\// && $3 ~ /(-security|esm-infra|esm-apps)\//) kind="security"
+                print pkg "\t" kind
+            }
+        ')"; then
+            policy_parsed_ok=false
+        else
+            while IFS=$'\t' read -r package kind; do
+                [[ -n "$package" && ${pending_candidates[$package]+present} ]] || continue
+                case "$kind" in
+                    proxmox|security)
+                        candidate_kind["$package"]="$kind"
+                        ;;
+                    other)
+                        if [[ -z "${candidate_kind[$package]:-}" ]]; then
+                            candidate_kind["$package"]="other"
+                        fi
+                        ;;
+                esac
+            done <<< "$policy_rows"
+            for package in "${!pending_candidates[@]}"; do
                 if [[ -z "${candidate_kind[$package]:-}" ]]; then
-                    candidate_kind["$package"]="other"
+                    policy_parsed_ok=false
+                    break
                 fi
-                ;;
-        esac
-    done < <(printf '%s\n' "$policy" | awk '
-        function reset() { pkg=""; candidate=""; matched=0 }
-        /^[a-z0-9][a-z0-9+.-]*(:[a-z0-9]+)?:$/ {
-            reset(); pkg=substr($0, 1, length($0)-1); next
-        }
-        pkg != "" && $1 == "Candidate:" && NF == 2 { candidate=$2; next }
-        pkg != "" && candidate != "" && NF == 2 && $2 ~ /^[0-9]+$/ {
-            matched = ($1 == candidate) ? 1 : 0
-            next
-        }
-        pkg != "" && candidate != "" && NF == 3 && $1 == "***" && $3 ~ /^[0-9]+$/ {
-            matched = ($2 == candidate) ? 1 : 0
-            next
-        }
-        matched && NF == 5 && $1 ~ /^[0-9]+$/ && $2 ~ /^https?:\/\/[^[:space:]]+$/ &&
-            $3 ~ /^[a-z0-9.+_-]+\/[a-z0-9.+_-]+$/ && $4 ~ /^[a-z0-9]+$/ && $5 == "Packages" {
-            kind="other"
-            if ($2 ~ /^https?:\/\/(download|enterprise)\.proxmox\.com\//) kind="proxmox"
-            else if ($2 ~ /^https?:\/\/security\.debian\.org\// && $3 ~ /-security\//) kind="security"
-            else if ($2 ~ /^https?:\/\/(security|ports|archive|esm)\.ubuntu\.com\// && $3 ~ /(-security|esm-infra|esm-apps)\//) kind="security"
-            print pkg "\t" kind
-        }
-    ')
-
-    for package in "${!pending_candidates[@]}"; do
-        if [[ "${candidate_kind[$package]:-}" == security ]]; then
-            pending_security=$((pending_security + 1))
-        elif [[ "${candidate_kind[$package]:-}" == proxmox ]]; then
-            pending_proxmox=$((pending_proxmox + 1))
+            done
         fi
-    done
+    fi
 
-    held="$(printf '%s\n' "$simulation" | awk '
-        /^The following packages have been kept back:/ {
-            in_list=1
-            sub(/^The following packages have been kept back:[[:space:]]*/, "")
-            for (i=1; i<=NF; i++) if ($i ~ /^[a-z0-9][a-z0-9+.-]*(:[a-z0-9]+)?$/) count++
-            next
-        }
-        in_list && /^  / {
-            for (i=1; i<=NF; i++) if ($i ~ /^[a-z0-9][a-z0-9+.-]*(:[a-z0-9]+)?$/) count++
-            next
-        }
-        in_list { in_list=0 }
-        END { print count + 0 }
-    ')"
-    if [[ "$held" -le 0 ]]; then
-        held="${held_back_count:-0}"
+    if [[ "$policy_parsed_ok" == true ]]; then
+        collector_success=1
+        for package in "${!pending_candidates[@]}"; do
+            if [[ "${candidate_kind[$package]:-}" == security ]]; then
+                pending_security=$((pending_security + 1))
+            elif [[ "${candidate_kind[$package]:-}" == proxmox ]]; then
+                pending_proxmox=$((pending_proxmox + 1))
+            fi
+        done
+
+        held="$(printf '%s\n' "$simulation" | awk '
+            /^The following packages have been kept back:/ {
+                in_list=1
+                sub(/^The following packages have been kept back:[[:space:]]*/, "")
+                for (i=1; i<=NF; i++) if ($i ~ /^[a-z0-9][a-z0-9+.-]*(:[a-z0-9]+)?$/) count++
+                next
+            }
+            in_list && /^  / {
+                for (i=1; i<=NF; i++) if ($i ~ /^[a-z0-9][a-z0-9+.-]*(:[a-z0-9]+)?$/) count++
+                next
+            }
+            in_list { in_list=0 }
+            END { print count + 0 }
+        ')"
+        if [[ "$held" -le 0 ]]; then
+            held="${held_back_count:-0}"
+        fi
     fi
 fi
 
