@@ -800,8 +800,8 @@ pushover_send() {
     fi
     effective_priority="$(pushover_effective_priority)"
     if [[ "$configured_priority" == "2" || "$effective_priority" == "2" ]]; then
-        if [[ ! "${PUSHOVER_RETRY:-}" =~ ^[1-9][0-9]*$ || ! "${PUSHOVER_EXPIRE:-}" =~ ^[1-9][0-9]*$ ]] ||
-           (( PUSHOVER_RETRY < 30 || PUSHOVER_EXPIRE > 10800 )); then
+        if [[ ! "${PUSHOVER_RETRY:-}" =~ ^[1-9][0-9]{1,4}$ || ! "${PUSHOVER_EXPIRE:-}" =~ ^[1-9][0-9]{0,4}$ ]] ||
+           (( PUSHOVER_RETRY < 30 || PUSHOVER_RETRY > 10800 || PUSHOVER_EXPIRE > 10800 )); then
             log "WARNING: invalid Pushover priority/retry/expire settings (retry >= 30, expire <= 10800)"
             record_result Pushover false
             return

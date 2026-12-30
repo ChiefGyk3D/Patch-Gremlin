@@ -201,4 +201,11 @@ setup() { setup_sandbox; load_notifier; }
     pushover_send
     [ "$NOTIFICATION_SENT" = "false" ]
     [ -z "$(find "$STUB_CAPTURE_DIR" -name 'call-*' -print -quit)" ]
+
+    # Overflowing 64-bit integer must be rejected without arithmetic wraparound.
+    PUSHOVER_RETRY=30 PUSHOVER_EXPIRE=18446744073709551616
+    NOTIFICATION_SENT=false ERRORS=""
+    pushover_send
+    [ "$NOTIFICATION_SENT" = "false" ]
+    [ -z "$(find "$STUB_CAPTURE_DIR" -name 'call-*' -print -quit)" ]
 }

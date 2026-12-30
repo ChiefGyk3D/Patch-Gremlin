@@ -187,7 +187,7 @@ trigger_notifier() {
             if command -v timeout >/dev/null 2>&1; then
                 run_bounded systemctl start --no-block update-notifier.service >/dev/null 2>&1 || true
             else
-                systemctl start --no-block update-notifier.service >/dev/null 2>&1 || true
+                log_msg "WARNING: skipping update-notifier.service trigger because timeout command is unavailable"
             fi
         fi
     fi
@@ -304,16 +304,16 @@ main() {
     if ! command -v timeout >/dev/null 2>&1; then
         add_failure "timeout command not found"
     else
-        if [[ ! "$CMD_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then
+        if [[ ! "$CMD_TIMEOUT" =~ ^[1-9][0-9]{0,3}$ ]]; then
             CMD_TIMEOUT=15
             add_failure "invalid PATCH_GREMLIN_PRECHECK_TIMEOUT configuration"
         fi
-        if [[ ! "$MIN_ROOT_MIB" =~ ^[0-9]+$ ]]; then
+        if [[ ! "$MIN_ROOT_MIB" =~ ^[0-9]{1,9}$ ]]; then
             add_failure "invalid PATCH_GREMLIN_MIN_ROOT_MIB configuration"
         else
             check_fs_space "/" "$ROOT_FS" "$MIN_ROOT_MIB"
         fi
-        if [[ ! "$MIN_BOOT_MIB" =~ ^[0-9]+$ ]]; then
+        if [[ ! "$MIN_BOOT_MIB" =~ ^[0-9]{1,9}$ ]]; then
             add_failure "invalid PATCH_GREMLIN_MIN_BOOT_MIB configuration"
         elif [[ -L "$BOOT_FS" ]]; then
             local resolved_boot

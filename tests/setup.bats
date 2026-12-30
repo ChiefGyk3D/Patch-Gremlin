@@ -1078,13 +1078,48 @@ EOF
     [ "$status" -ne 0 ]
     [[ "$output" == *"<= 10800"* ]]
 
+    # Overflowing 64-bit integer must be rejected without wraparound.
+    default_install LOCAL_DISCORD_WEBHOOK= LOCAL_PUSHOVER_TOKEN=tok123 \
+        LOCAL_PUSHOVER_USER=usr456 LOCAL_PUSHOVER_PRIORITY=2 \
+        LOCAL_PUSHOVER_RETRY=30 LOCAL_PUSHOVER_EXPIRE=18446744073709551616
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"<= 10800"* ]]
+
     default_install LOCAL_DISCORD_WEBHOOK= LOCAL_PUSHOVER_TOKEN=tok123 \
         LOCAL_PUSHOVER_USER=usr456 LOCAL_PUSHOVER_PRIORITY=2 \
         LOCAL_PUSHOVER_RETRY=30 LOCAL_PUSHOVER_EXPIRE=10800
     [ "$status" -eq 0 ]
 }
 
-@test "setup: fails closed when dpkg-query Proxmox probe is indeterminate" {
+@test "setup: fails closed when dpkg-query Proxmox probe is indeterminate and ignores stderr warnings" {
+    # Stderr warning alongside stdout "install ok installed" must still detect Proxmox.
+    fake_dq_warn="$SANDBOX/dpkg-query-warn"
+    printf '#!/bin/bash\necho "dpkg-query: warning: benign warning" >&2\necho "install ok installed"\nexit 0\n' > "$fake_dq_warn"
+    chmod +x "$fake_dq_warn"
+
+    install_debian PATCH_GREMLIN_DPKG_QUERY_BIN="$fake_dq_warn" \
+        UPDATE_TYPE=all UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=true \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"automatically selecting --profile proxmox"* ]]
+    [ -f "$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox" ]
+
+    # Ambiguous stdout on exit 0 must fail closed as indeterminate.
+    fake_dq_ambig="$SANDBOX/dpkg-query-ambig"
+    printf '#!/bin/bash\necho "garbled output"\nexit 0\n' > "$fake_dq_ambig"
+    chmod +x "$fake_dq_ambig"
+
+    ROOTDIR="$(mktemp -d "$BATS_TEST_TMPDIR/ambig-dq.XXXXXX")"
+    export ROOTDIR
+    install_debian PATCH_GREMLIN_DPKG_QUERY_BIN="$fake_dq_ambig" \
+        UPDATE_TYPE=all UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=true \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"indeterminate"* ]]
+    [ ! -e "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
+
     fake_dq_err="$SANDBOX/dpkg-query-err"
     printf '#!/bin/bash\necho "dpkg-query: error: failed to open status file" >&2\nexit 2\n' > "$fake_dq_err"
     chmod +x "$fake_dq_err"

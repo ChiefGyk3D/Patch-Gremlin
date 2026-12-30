@@ -297,6 +297,37 @@ detect_os() {
 PROXMOX_DETECTED="no"
 PROXMOX_PROBE_ERR=""
 
+run_dpkg_query_probe() {
+    local bin="$1" out_file err_file dq_out dq_err dq_rc=0
+    out_file="$(mktemp)"
+    err_file="$(mktemp)"
+    set +e
+    # shellcheck disable=SC2016 # ${Status} is dpkg-query's format token, kept literal
+    "$bin" -W -f='${Status}\n' pve-manager >"$out_file" 2>"$err_file"
+    dq_rc=$?
+    set -e
+    dq_out="$(<"$out_file")"
+    dq_err="$(<"$err_file")"
+    rm -f -- "$out_file" "$err_file"
+    dq_out="${dq_out%$'\n'}"
+
+    if (( dq_rc == 0 )); then
+        if [[ "$dq_out" =~ ^(install|hold)[[:space:]]+(ok|reinstreq)[[:space:]]+(installed|unpacked|half-configured|half-installed|triggers-awaited|triggers-pending)$ ]]; then
+            PROXMOX_DETECTED="yes"
+        elif [[ "$dq_out" =~ ^(deinstall|purge|unknown)[[:space:]]+ok[[:space:]]+(not-installed|config-files)$ ]]; then
+            PROXMOX_DETECTED="no"
+        else
+            PROXMOX_DETECTED="indeterminate"
+            PROXMOX_PROBE_ERR="unexpected dpkg-query status output"
+        fi
+    elif [[ -z "$dq_out" && "$dq_err" == *"no packages found matching pve-manager"* ]]; then
+        PROXMOX_DETECTED="no"
+    else
+        PROXMOX_DETECTED="indeterminate"
+        PROXMOX_PROBE_ERR="dpkg-query exited ${dq_rc}"
+    fi
+}
+
 detect_proxmox_host() {
     PROXMOX_DETECTED="no"
     PROXMOX_PROBE_ERR=""
@@ -312,22 +343,7 @@ detect_proxmox_host() {
             return 0
         fi
         if [[ -n "${PATCH_GREMLIN_DPKG_QUERY_BIN:-}" ]]; then
-            local dq_out dq_rc=0
-            set +e
-            # shellcheck disable=SC2016 # ${Status} is dpkg-query's format token, kept literal
-            dq_out="$("$PATCH_GREMLIN_DPKG_QUERY_BIN" -W -f='${Status}\n' pve-manager 2>&1)"
-            dq_rc=$?
-            set -e
-            if (( dq_rc == 0 )); then
-                if [[ "$dq_out" == "install ok installed" ]]; then
-                    PROXMOX_DETECTED="yes"
-                fi
-            elif [[ "$dq_out" == *"no packages found matching pve-manager"* ]]; then
-                PROXMOX_DETECTED="no"
-            else
-                PROXMOX_DETECTED="indeterminate"
-                PROXMOX_PROBE_ERR="dpkg-query exited ${dq_rc}"
-            fi
+            run_dpkg_query_probe "$PATCH_GREMLIN_DPKG_QUERY_BIN"
         fi
         return 0
     fi
@@ -343,22 +359,7 @@ detect_proxmox_host() {
         PROXMOX_PROBE_ERR="dpkg-query command not found"
         return 0
     fi
-    local dq_out dq_rc=0
-    set +e
-    # shellcheck disable=SC2016 # ${Status} is dpkg-query's format token, kept literal
-    dq_out="$(dpkg-query -W -f='${Status}\n' pve-manager 2>&1)"
-    dq_rc=$?
-    set -e
-    if (( dq_rc == 0 )); then
-        if [[ "$dq_out" == "install ok installed" ]]; then
-            PROXMOX_DETECTED="yes"
-        fi
-    elif [[ "$dq_out" == *"no packages found matching pve-manager"* ]]; then
-        PROXMOX_DETECTED="no"
-    else
-        PROXMOX_DETECTED="indeterminate"
-        PROXMOX_PROBE_ERR="dpkg-query exited ${dq_rc}"
-    fi
+    run_dpkg_query_probe dpkg-query
     return 0
 }
 
@@ -1251,9 +1252,9 @@ gather_local_secrets() {
     [[ -z "$LOCAL_PUSHOVER_DEVICE" || "$LOCAL_PUSHOVER_DEVICE" =~ ^[A-Za-z0-9_-]{1,25}$ ]] || die "PUSHOVER_DEVICE must match [A-Za-z0-9_-]{1,25}"
     [[ "$LOCAL_PUSHOVER_PRIORITY" =~ ^(0|1|2)$ ]] || die "LOCAL_PUSHOVER_PRIORITY must be 0, 1, or 2"
     if [[ "$LOCAL_PUSHOVER_PRIORITY" == "2" ]]; then
-        [[ "$LOCAL_PUSHOVER_RETRY" =~ ^[1-9][0-9]*$ && "$LOCAL_PUSHOVER_EXPIRE" =~ ^[1-9][0-9]*$ ]] ||
-            die "LOCAL_PUSHOVER_RETRY and LOCAL_PUSHOVER_EXPIRE must be positive integers for priority 2"
-        (( LOCAL_PUSHOVER_RETRY >= 30 && LOCAL_PUSHOVER_EXPIRE <= 10800 )) ||
+        [[ "$LOCAL_PUSHOVER_RETRY" =~ ^[1-9][0-9]{1,4}$ && "$LOCAL_PUSHOVER_EXPIRE" =~ ^[1-9][0-9]{0,4}$ ]] ||
+            die "LOCAL_PUSHOVER_RETRY must be >= 30 and LOCAL_PUSHOVER_EXPIRE must be <= 10800 for priority 2"
+        (( LOCAL_PUSHOVER_RETRY >= 30 && LOCAL_PUSHOVER_RETRY <= 10800 && LOCAL_PUSHOVER_EXPIRE <= 10800 )) ||
             die "LOCAL_PUSHOVER_RETRY must be >= 30 and LOCAL_PUSHOVER_EXPIRE must be <= 10800 for priority 2"
     fi
 

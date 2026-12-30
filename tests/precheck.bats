@@ -225,5 +225,5 @@ run_precheck() {
     [ "$status" -ne 0 ]
     grep -Fxq 'precheck_status=blocked' "$SANDBOX/state/precheck"
     grep -Fq 'timeout command not found' "$SANDBOX/state/precheck"
-    grep -Fxq 'systemctl start --no-block update-notifier.service' "$SANDBOX/systemctl.log"
+    [ ! -e "$SANDBOX/systemctl.log" ]
 }
