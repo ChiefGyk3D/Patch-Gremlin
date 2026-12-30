@@ -793,8 +793,83 @@ install_scripts() {
     if [[ "${ENABLE_PROMETHEUS:-false}" == true && -f "$SCRIPT_DIR/monitoring/prometheus-textfile.sh" ]]; then
         install -m 755 "$SCRIPT_DIR/monitoring/prometheus-textfile.sh" "$(p /usr/local/bin/patch-gremlin-prometheus-textfile.sh)"
     fi
+    if [[ "${ENABLE_PROMETHEUS:-false}" == true ]]; then
+        ensure_managed_dir "${PROMETHEUS_TEXTFILE_DIR:-/var/lib/node_exporter/textfile_collector}" 0755 "PROMETHEUS_TEXTFILE_DIR"
+    fi
+    if [[ "${ENABLE_EVENTS:-false}" == true ]]; then
+        ensure_events_dir "${EVENTS_FILE:-/var/log/patch-gremlin/events.jsonl}"
+    fi
     mkdir -p "$(p /var/lib/patch-gremlin)"
     ensure_cli_home
+}
+
+# Validate and pre-create a root-managed directory referenced by systemd
+# ReadWritePaths= so the service never fails with 226/NAMESPACE. Refuses any
+# symlink component or non-directory target under PG_ROOT (or / when live).
+validate_managed_dir() {
+    local raw_path="$1" label="$2" target cur comp
+    local -a parts=()
+    [[ "$raw_path" == /* ]] || die "$label must be an absolute path (got '$raw_path')"
+    reject_control_chars "$label" "$raw_path"
+    [[ ! "$raw_path" =~ [[:space:]] ]] || die "$label must not contain whitespace"
+    [[ ! "$raw_path" =~ (^|/)\.\.(/|$) ]] || die "$label must not contain '..' path segments"
+    target="$(p "$raw_path")"
+    cur="${PG_ROOT:-}"
+    IFS='/' read -ra parts <<< "${raw_path#/}"
+    for comp in "${parts[@]}"; do
+        [[ -n "$comp" ]] || continue
+        cur="${cur}/${comp}"
+        if [[ -L "$cur" ]]; then
+            die "$cur is a symlink; refusing to use it for $label"
+        fi
+        if [[ -e "$cur" && ! -d "$cur" ]]; then
+            die "$cur exists and is not a directory; refusing to use it for $label"
+        fi
+    done
+    if [[ -L "$target" ]]; then
+        die "$target is a symlink; refusing to use it for $label"
+    fi
+    if [[ -e "$target" && ! -d "$target" ]]; then
+        die "$target exists and is not a directory; refusing to use it for $label"
+    fi
+}
+
+ensure_managed_dir() {
+    local raw_path="$1" mode="$2" label="$3" target
+    validate_managed_dir "$raw_path" "$label"
+    target="$(p "$raw_path")"
+    if [[ ! -d "$target" ]]; then
+        if [[ $EUID -eq 0 ]]; then
+            install -d -m "$mode" -o root -g root -- "$target"
+        else
+            install -d -m "$mode" -- "$target"
+        fi
+    fi
+}
+
+validate_events_path() {
+    local raw_file="$1" parent target
+    [[ "$raw_file" == /* ]] || die "EVENTS_FILE must be an absolute path (got '$raw_file')"
+    reject_control_chars "EVENTS_FILE" "$raw_file"
+    [[ ! "$raw_file" =~ [[:space:]] ]] || die "EVENTS_FILE must not contain whitespace"
+    [[ ! "$raw_file" =~ (^|/)\.\.(/|$) ]] || die "EVENTS_FILE must not contain '..' path segments"
+    [[ "$raw_file" != "/" && "${raw_file: -1}" != "/" ]] || die "EVENTS_FILE must be a file path, not a directory"
+    parent="$(dirname "$raw_file")"
+    validate_managed_dir "$parent" "EVENTS_FILE parent directory"
+    target="$(p "$raw_file")"
+    if [[ -L "$target" ]]; then
+        die "$target is a symlink; refusing to use it as EVENTS_FILE"
+    fi
+    if [[ -d "$target" ]]; then
+        die "$target is a directory; refusing to use it as EVENTS_FILE"
+    fi
+}
+
+ensure_events_dir() {
+    local raw_file="$1" parent
+    validate_events_path "$raw_file"
+    parent="$(dirname "$raw_file")"
+    ensure_managed_dir "$parent" 0750 "EVENTS_FILE parent directory"
 }
 
 # Dedicated home for the Doppler CLI (it writes config and cache under HOME).
@@ -1076,6 +1151,15 @@ gather_settings() {
     [[ "$ENABLE_PROMETHEUS" =~ ^(true|false)$ ]] || die "ENABLE_PROMETHEUS must be true or false"
     [[ "$ENABLE_EVENTS" =~ ^(true|false)$ ]] || die "ENABLE_EVENTS must be true or false"
     [[ "$EVENTS_MAX_BYTES" =~ ^[1-9][0-9]*$ ]] || die "EVENTS_MAX_BYTES must be a positive integer"
+    if [[ "$ENABLE_PROMETHEUS" == true ]]; then
+        if [[ "$PROMETHEUS_TEXTFILE_DIR" != "/" ]]; then
+            PROMETHEUS_TEXTFILE_DIR="${PROMETHEUS_TEXTFILE_DIR%/}"
+        fi
+        validate_managed_dir "$PROMETHEUS_TEXTFILE_DIR" "PROMETHEUS_TEXTFILE_DIR"
+    fi
+    if [[ "$ENABLE_EVENTS" == true ]]; then
+        validate_events_path "$EVENTS_FILE"
+    fi
 
     if [[ -z "$SECRET_MODE" ]]; then
         say "\n${YELLOW}Secret storage:${NC}\n  1) Doppler\n  2) Local file (/etc/update-notifier/secrets.conf)"

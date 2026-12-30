@@ -115,3 +115,41 @@ setup() { setup_sandbox; load_notifier; }
     ! grep -qF SECRET "$EVENTS_FILE" "$EVENTS_FILE.1"
     [ "$(wc -l < "$EVENTS_FILE")" -eq 1 ]
 }
+
+@test "load_secrets reads PATCH_GREMLIN_EVENTS_FILE and PATCH_GREMLIN_EVENTS_MAX_BYTES from env file" {
+    envfile="$SANDBOX/env"
+    cat > "$envfile" <<EOF
+SECRET_MODE=local
+PATCH_GREMLIN_EVENTS_FILE=$SANDBOX/events/from-env.jsonl
+PATCH_GREMLIN_EVENTS_MAX_BYTES=4096
+EOF
+    chmod 600 "$envfile"
+    ENV_FILE="$envfile"
+    SECRETS_FILE="$SANDBOX/missing-secrets"
+    CONFIG_FILE="$SANDBOX/missing-config"
+    unset PATCH_GREMLIN_EVENTS_FILE PATCH_GREMLIN_EVENTS_MAX_BYTES
+    EVENTS_FILE=""
+    EVENTS_MAX_BYTES=1048576
+    load_secrets
+    [ "$EVENTS_FILE" = "$SANDBOX/events/from-env.jsonl" ]
+    [ "$EVENTS_MAX_BYTES" = "4096" ]
+}
+
+@test "load_secrets rejects invalid event settings in env file" {
+    envfile="$SANDBOX/env-bad"
+    cat > "$envfile" <<'EOF'
+SECRET_MODE=local
+PATCH_GREMLIN_EVENTS_FILE=relative/events.jsonl
+PATCH_GREMLIN_EVENTS_MAX_BYTES=not-a-number
+EOF
+    chmod 600 "$envfile"
+    ENV_FILE="$envfile"
+    SECRETS_FILE="$SANDBOX/missing-secrets"
+    CONFIG_FILE="$SANDBOX/missing-config"
+    unset PATCH_GREMLIN_EVENTS_FILE PATCH_GREMLIN_EVENTS_MAX_BYTES
+    EVENTS_FILE=""
+    EVENTS_MAX_BYTES=1048576
+    load_secrets
+    [ -z "$EVENTS_FILE" ]
+    [ "$EVENTS_MAX_BYTES" = "1048576" ]
+}

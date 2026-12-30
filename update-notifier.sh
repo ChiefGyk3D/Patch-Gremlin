@@ -610,16 +610,56 @@ pushover_send() {
     else log "WARNING: Pushover delivery failed (HTTP ${code:-0}); not retrying"; record_result Pushover false; fi
 }
 
-backend_healthcheck() { healthcheck_enabled && healthcheck_send || true; }
-backend_discord() { [[ -n "${DISCORD_WEBHOOK:-}" ]] && notify_discord "$DISCORD_WEBHOOK" || true; }
-backend_slack() { [[ -n "${SLACK_WEBHOOK:-}" ]] && notify_slack "$SLACK_WEBHOOK" || true; }
-backend_teams() { [[ -n "${TEAMS_WEBHOOK:-}" ]] && notify_teams "$TEAMS_WEBHOOK" || true; }
-backend_ntfy() { [[ -n "${NTFY_URL:-}" ]] && notify_ntfy "$NTFY_URL" || true; }
-backend_gotify() { [[ -n "${GOTIFY_URL:-}" ]] && notify_gotify "$GOTIFY_URL" || true; }
-backend_webhook() { [[ -n "${GENERIC_WEBHOOK_URL:-}" ]] && notify_webhook_generic "$GENERIC_WEBHOOK_URL" || true; }
-backend_matrix_webhook() { [[ "${MATRIX_MODE:-none}" == webhook ]] && notify_matrix_webhook "$MATRIX_WEBHOOK" || true; }
-backend_matrix_api() { [[ "${MATRIX_MODE:-none}" == api ]] && notify_matrix_api || true; }
-backend_pushover() { pushover_enabled && pushover_send || true; }
+backend_healthcheck() {
+    if healthcheck_enabled; then
+        healthcheck_send || true
+    fi
+}
+backend_discord() {
+    if [[ -n "${DISCORD_WEBHOOK:-}" ]]; then
+        notify_discord "$DISCORD_WEBHOOK" || true
+    fi
+}
+backend_slack() {
+    if [[ -n "${SLACK_WEBHOOK:-}" ]]; then
+        notify_slack "$SLACK_WEBHOOK" || true
+    fi
+}
+backend_teams() {
+    if [[ -n "${TEAMS_WEBHOOK:-}" ]]; then
+        notify_teams "$TEAMS_WEBHOOK" || true
+    fi
+}
+backend_ntfy() {
+    if [[ -n "${NTFY_URL:-}" ]]; then
+        notify_ntfy "$NTFY_URL" || true
+    fi
+}
+backend_gotify() {
+    if [[ -n "${GOTIFY_URL:-}" ]]; then
+        notify_gotify "$GOTIFY_URL" || true
+    fi
+}
+backend_webhook() {
+    if [[ -n "${GENERIC_WEBHOOK_URL:-}" ]]; then
+        notify_webhook_generic "$GENERIC_WEBHOOK_URL" || true
+    fi
+}
+backend_matrix_webhook() {
+    if [[ "${MATRIX_MODE:-none}" == webhook ]]; then
+        notify_matrix_webhook "$MATRIX_WEBHOOK" || true
+    fi
+}
+backend_matrix_api() {
+    if [[ "${MATRIX_MODE:-none}" == api ]]; then
+        notify_matrix_api || true
+    fi
+}
+backend_pushover() {
+    if pushover_enabled; then
+        pushover_send || true
+    fi
+}
 
 register_backend backend_healthcheck
 register_backend backend_discord
@@ -1055,21 +1095,56 @@ load_secrets() {
     # Doppler token and should never be executable input.
     if [[ -f "$ENV_FILE" ]] && file_is_safe "$ENV_FILE"; then
         local line key value xtrace=false
+        local env_has_events_file=false env_has_events_max=false
+        if [[ -v PATCH_GREMLIN_EVENTS_FILE ]]; then
+            env_has_events_file=true
+        fi
+        if [[ -v PATCH_GREMLIN_EVENTS_MAX_BYTES ]]; then
+            env_has_events_max=true
+        fi
         # No tracing while the token is handled (it would land in the journal).
         [[ $- == *x* ]] && xtrace=true
         set +x
-        while IFS= read -r line; do
+        while IFS= read -r line || [[ -n "$line" ]]; do
             [[ -z "$line" || "$line" == \#* || "$line" != *=* ]] && continue
             # Match systemd's EnvironmentFile reading: tolerate CRLF, trim
             # surrounding whitespace and drop one pair of matching quotes.
             line="${line%$'\r'}"
-            line="${line#"${line%%[![:space:]]*}"}"; line="${line%"${line##*[![:space:]]}"}"
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
             [[ -z "$line" || "$line" == \#* || "$line" != *=* ]] && continue
-            key="${line%%=*}"; value="${line#*=}"
-            if [[ "$value" =~ ^\"(.*)\"$ || "$value" =~ ^\'(.*)\'$ ]]; then value="${BASH_REMATCH[1]}"; fi
-            [[ "$key" =~ ^(SECRET_MODE|DOPPLER_TOKEN|DOPPLER_[A-Z_]+_SECRET)$ ]] || continue
-            # Only fill in what the environment has not already provided.
-            [[ -n "${!key:-}" ]] || printf -v "$key" '%s' "$value"
+            key="${line%%=*}"
+            value="${line#*=}"
+            if [[ "$value" =~ ^\"(.*)\"$ || "$value" =~ ^\'(.*)\'$ ]]; then
+                value="${BASH_REMATCH[1]}"
+            fi
+            [[ "$key" =~ ^(SECRET_MODE|DOPPLER_TOKEN|DOPPLER_[A-Z_]+_SECRET|PATCH_GREMLIN_EVENTS_FILE|PATCH_GREMLIN_EVENTS_MAX_BYTES)$ ]] || continue
+            case "$key" in
+                PATCH_GREMLIN_EVENTS_FILE)
+                    if [[ "$value" =~ [[:cntrl:]] ]] || { [[ -n "$value" ]] && [[ "$value" != /* ]]; }; then
+                        log "WARNING: ignoring invalid PATCH_GREMLIN_EVENTS_FILE in $ENV_FILE"
+                        continue
+                    fi
+                    if [[ "$env_has_events_file" != true ]]; then
+                        PATCH_GREMLIN_EVENTS_FILE="$value"
+                        EVENTS_FILE="$value"
+                    fi
+                    ;;
+                PATCH_GREMLIN_EVENTS_MAX_BYTES)
+                    if [[ ! "$value" =~ ^[1-9][0-9]*$ ]]; then
+                        log "WARNING: ignoring invalid PATCH_GREMLIN_EVENTS_MAX_BYTES in $ENV_FILE"
+                        continue
+                    fi
+                    if [[ "$env_has_events_max" != true ]]; then
+                        PATCH_GREMLIN_EVENTS_MAX_BYTES="$value"
+                        EVENTS_MAX_BYTES="$value"
+                    fi
+                    ;;
+                *)
+                    # Only fill in what the environment has not already provided.
+                    [[ -n "${!key:-}" ]] || printf -v "$key" '%s' "$value"
+                    ;;
+            esac
         done < "$ENV_FILE"
         # An inherited allexport would have re-exported the assignment above.
         if [[ -n "${DOPPLER_TOKEN+x}" ]]; then export -n DOPPLER_TOKEN; fi
@@ -1185,9 +1260,22 @@ event_json() {
 
 write_event() {
     [[ -n "$EVENTS_FILE" && "$DRY_RUN" != true ]] || return 0
-    local dir line
-    dir="$(dirname "$EVENTS_FILE")"; mkdir -p "$dir" 2>/dev/null || { log "WARNING: cannot create SIEM events directory"; return 0; }
-    if [[ -f "$EVENTS_FILE" ]] && (( $(stat -c '%s' "$EVENTS_FILE" 2>/dev/null || echo 0) >= EVENTS_MAX_BYTES )); then
+    local dir line max_bytes
+    if [[ -L "$EVENTS_FILE" ]]; then
+        log "WARNING: refusing symlinked SIEM events file"
+        return 0
+    fi
+    dir="$(dirname "$EVENTS_FILE")"
+    if [[ -L "$dir" ]]; then
+        log "WARNING: refusing symlinked SIEM events directory"
+        return 0
+    fi
+    mkdir -p "$dir" 2>/dev/null || { log "WARNING: cannot create SIEM events directory"; return 0; }
+    max_bytes="$EVENTS_MAX_BYTES"
+    if [[ ! "$max_bytes" =~ ^[1-9][0-9]*$ ]]; then
+        max_bytes=1048576
+    fi
+    if [[ -f "$EVENTS_FILE" ]] && (( $(stat -c '%s' "$EVENTS_FILE" 2>/dev/null || echo 0) >= max_bytes )); then
         mv -f "$EVENTS_FILE" "$EVENTS_FILE.1" 2>/dev/null || true
     fi
     line="$(event_json)"; printf '%s\n' "$line" >> "$EVENTS_FILE" 2>/dev/null || { log "WARNING: cannot append SIEM event"; return 0; }
@@ -1294,7 +1382,22 @@ main() {
     if [[ "$NOTIFY_ON" == "changes" && "$UPDATE_STATUS" == "no-updates" ]]; then
         log "INFO: nothing changed and NOTIFY_ON=changes, skipping notification"
         NOTIFICATION_SENT=true
-        [[ "$DRY_RUN" == "true" ]] || write_state
+        if [[ "$DRY_RUN" != "true" ]]; then
+            write_state
+        fi
+        RUN_DURATION=$(( $(date +%s) - RUN_STARTED ))
+        HELD_BACK_COUNT="${HELD_BACK_COUNT:-0}"
+        REBOOT_REQUIRED=0
+        if [[ -e "${PATCH_GREMLIN_REBOOT_REQUIRED_FILE:-/var/run/reboot-required}" ]]; then
+            REBOOT_REQUIRED=1
+        fi
+        write_event
+        if healthcheck_enabled; then
+            healthcheck_ping success "" || true
+        fi
+        if [[ "$DRY_RUN" == "true" ]]; then
+            log "DRY_RUN: notification simulation complete"
+        fi
         exit 0
     fi
 

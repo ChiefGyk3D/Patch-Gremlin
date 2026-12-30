@@ -654,7 +654,14 @@ EOF
     default_install ENABLE_PROMETHEUS=true ENABLE_EVENTS=true \
         PROMETHEUS_TEXTFILE_DIR=/var/lib/node_exporter/textfile_collector \
         EVENTS_FILE=/var/log/patch-gremlin/events.jsonl EVENTS_MAX_BYTES=2048
+    [ "$status" -eq 0 ]
     [ -x "$ROOTDIR/usr/local/bin/patch-gremlin-prometheus-textfile.sh" ]
+    [ -d "$ROOTDIR/var/lib/node_exporter/textfile_collector" ]
+    [ ! -L "$ROOTDIR/var/lib/node_exporter/textfile_collector" ]
+    [ "$(stat -c '%a' "$ROOTDIR/var/lib/node_exporter/textfile_collector")" = "755" ]
+    [ -d "$ROOTDIR/var/log/patch-gremlin" ]
+    [ ! -L "$ROOTDIR/var/log/patch-gremlin" ]
+    [ "$(stat -c '%a' "$ROOTDIR/var/log/patch-gremlin")" = "750" ]
     grep -Fq 'OnUnitActiveSec=5min' "$ROOTDIR/etc/systemd/system/patch-gremlin-prometheus.timer"
     grep -Fxq 'ProtectSystem=strict' "$ROOTDIR/etc/systemd/system/patch-gremlin-prometheus.service"
     grep -Fxq 'ReadWritePaths=/var/lib/node_exporter/textfile_collector' "$ROOTDIR/etc/systemd/system/patch-gremlin-prometheus.service"
@@ -663,6 +670,25 @@ EOF
     grep -Fxq 'ProtectHome=true' "$ROOTDIR/etc/systemd/system/patch-gremlin-prometheus.service"
     grep -Fxq 'PATCH_GREMLIN_EVENTS_FILE=/var/log/patch-gremlin/events.jsonl' "$ROOTDIR/etc/update-notifier/env"
     grep -Fq 'ReadWritePaths=/var/lib/patch-gremlin /run /var/log/patch-gremlin' "$ROOTDIR/etc/systemd/system/update-notifier.service"
+}
+
+@test "setup: refuses symlinked PROMETHEUS_TEXTFILE_DIR and EVENTS_FILE parent directory" {
+    mkdir -p "$ROOTDIR/var/lib/node_exporter" "$SANDBOX/prom-real"
+    ln -s "$SANDBOX/prom-real" "$ROOTDIR/var/lib/node_exporter/textfile_collector"
+    default_install ENABLE_PROMETHEUS=true \
+        PROMETHEUS_TEXTFILE_DIR=/var/lib/node_exporter/textfile_collector
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"symlink"* ]]
+    [ ! -e "$ROOTDIR/etc/systemd/system/patch-gremlin-prometheus.service" ]
+
+    rm -f "$ROOTDIR/var/lib/node_exporter/textfile_collector"
+    mkdir -p "$ROOTDIR/var/log" "$SANDBOX/events-real"
+    ln -s "$SANDBOX/events-real" "$ROOTDIR/var/log/patch-gremlin"
+    default_install ENABLE_EVENTS=true \
+        EVENTS_FILE=/var/log/patch-gremlin/events.jsonl
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"symlink"* ]]
+    [ ! -e "$ROOTDIR/etc/systemd/system/update-notifier.service" ]
 }
 
 @test "setup: rejects insecure health-check URL and incomplete Pushover credentials" {

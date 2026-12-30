@@ -2,8 +2,10 @@
 
 Set `ENABLE_EVENTS=true` to append one schema-1 JSON object per notifier run.
 `EVENTS_FILE` defaults to `/var/log/patch-gremlin/events.jsonl`, and
-`EVENTS_MAX_BYTES` defaults to `1048576`. At the cap, the current file moves
-to `.1` before the next event is written.
+`EVENTS_MAX_BYTES` defaults to `1048576`. Setup pre-creates the `EVENTS_FILE`
+parent directory with mode `0750` (`root:root`) when missing and refuses
+symlinked paths so systemd `ReadWritePaths=` never fails with `226/NAMESPACE`.
+At the cap, the current file moves to `.1` before the next event is written.
 
 Each object has stable keys: `schema`, `timestamp`, `host`, `status`,
 `upgraded_count`, `security_count`, `held_back_count`, `reboot_required`,
@@ -12,4 +14,8 @@ Each object has stable keys: `schema`, `timestamp`, `host`, `status`,
 URLs.
 
 Direct notifier configuration uses `PATCH_GREMLIN_EVENTS_FILE` and
-`PATCH_GREMLIN_EVENTS_MAX_BYTES`; an empty file setting disables events.
+`PATCH_GREMLIN_EVENTS_MAX_BYTES`; an empty file setting disables events. Manual
+notifier runs also load and validate both keys from `/etc/update-notifier/env`
+so hand runs match systemd runs. Quiet `no-updates` runs under
+`PATCH_GREMLIN_NOTIFY_ON=changes` still record a SIEM event (except during
+`--dry-run`).

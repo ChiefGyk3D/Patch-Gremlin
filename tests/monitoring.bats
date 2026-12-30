@@ -21,6 +21,16 @@ exit 0
 EOF
     chmod +x "$FAKEBIN/systemctl"
     export PATH="$FAKEBIN:$PATH"
+
+    # Provide hermetic APT list freshness fixtures by default so prometheus
+    # textfile tests never depend on host /var/lib/apt state.
+    APT_LISTS_DIR="$SANDBOX/apt-lists"
+    APT_STAMP_FILE="$SANDBOX/apt-stamp"
+    mkdir -p "$APT_LISTS_DIR"
+    : > "$APT_LISTS_DIR/security.debian.org_debian-security_dists_bookworm-security_InRelease"
+    : > "$APT_STAMP_FILE"
+    export PATCH_GREMLIN_APT_LISTS_DIR="$APT_LISTS_DIR"
+    export PATCH_GREMLIN_APT_STAMP_FILE="$APT_STAMP_FILE"
 }
 teardown() { teardown_sandbox; }
 
@@ -396,4 +406,328 @@ EOF
     grep -Fxq 'node_reboot_required 0' "$out/patch_gremlin.prom"
     grep -Fxq 'patch_gremlin_reboot_required_packages 0' "$out/patch_gremlin.prom"
     [ ! -e "$reboot" ]; [ ! -e "$pkgs" ]
+}
+
+@test "prometheus textfile: apt-list freshness uses older of stamp and oldest security release" {
+    out="$SANDBOX/textfiles"; lists="$SANDBOX/fresh-lists"; stamp="$SANDBOX/fresh-stamp"
+    mkdir -p "$out" "$lists"
+    now="$(date +%s)"
+    t_main=$((now - 900))
+    t_sec_old=$((now - 600))
+    t_sec_new=$((now - 300))
+    t_stamp_newer=$((now - 200))
+    t_stamp_older=$((now - 700))
+
+    : > "$lists/deb.debian.org_debian_dists_bookworm_InRelease"
+    : > "$lists/security.debian.org_debian-security_dists_bookworm-security_InRelease"
+    : > "$lists/security.ubuntu.com_ubuntu_dists_noble-security_Release"
+    : > "$stamp"
+    touch -d "@$t_main" "$lists/deb.debian.org_debian_dists_bookworm_InRelease"
+    touch -d "@$t_sec_old" "$lists/security.debian.org_debian-security_dists_bookworm-security_InRelease"
+    touch -d "@$t_sec_new" "$lists/security.ubuntu.com_ubuntu_dists_noble-security_Release"
+    touch -d "@$t_stamp_newer" "$stamp"
+
+    # Security release (t_sec_old) is older than stamp (t_stamp_newer) and
+    # preferred over even older non-security release (t_main).
+    run env PATCH_GREMLIN_STATE_DIR="$SANDBOX/missing" \
+        PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_LISTS_DIR="$lists" \
+        PATCH_GREMLIN_APT_STAMP_FILE="$stamp" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 1' "$out/patch_gremlin.prom"
+    grep -Fxq "patch_gremlin_apt_lists_timestamp_seconds $t_sec_old" "$out/patch_gremlin.prom"
+    age="$(awk '/^patch_gremlin_apt_lists_age_seconds / { print $2 }' "$out/patch_gremlin.prom")"
+    [ "$age" -ge 599 ] && [ "$age" -le 660 ]
+
+    # When stamp is older than the security release, effective timestamp is stamp.
+    touch -d "@$t_stamp_older" "$stamp"
+    run env PATCH_GREMLIN_STATE_DIR="$SANDBOX/missing" \
+        PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_LISTS_DIR="$lists" \
+        PATCH_GREMLIN_APT_STAMP_FILE="$stamp" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 1' "$out/patch_gremlin.prom"
+    grep -Fxq "patch_gremlin_apt_lists_timestamp_seconds $t_stamp_older" "$out/patch_gremlin.prom"
+}
+
+@test "prometheus textfile: missing stamp falls back to oldest release file" {
+    out="$SANDBOX/textfiles"; lists="$SANDBOX/nonsec-lists"
+    mkdir -p "$out" "$lists"
+    now="$(date +%s)"
+    t_old=$((now - 500))
+    t_new=$((now - 100))
+    : > "$lists/deb.debian.org_debian_dists_bookworm_InRelease"
+    : > "$lists/deb.debian.org_debian_dists_bookworm-updates_Release"
+    touch -d "@$t_old" "$lists/deb.debian.org_debian_dists_bookworm_InRelease"
+    touch -d "@$t_new" "$lists/deb.debian.org_debian_dists_bookworm-updates_Release"
+
+    run env PATCH_GREMLIN_STATE_DIR="$SANDBOX/missing" \
+        PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_LISTS_DIR="$lists" \
+        PATCH_GREMLIN_APT_STAMP_FILE="$SANDBOX/no-such-stamp" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 1' "$out/patch_gremlin.prom"
+    grep -Fxq "patch_gremlin_apt_lists_timestamp_seconds $t_old" "$out/patch_gremlin.prom"
+    grep -q '^patch_gremlin_apt_lists_age_seconds [0-9][0-9]*$' "$out/patch_gremlin.prom"
+}
+
+@test "prometheus textfile: missing or empty apt lists fail closed and omit pending counts" {
+    out="$SANDBOX/textfiles"; empty_lists="$SANDBOX/empty-lists"
+    mkdir -p "$out" "$empty_lists"
+
+    run env PATCH_GREMLIN_STATE_DIR="$SANDBOX/missing" \
+        PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_LISTS_DIR="$empty_lists" \
+        PATCH_GREMLIN_APT_STAMP_FILE="$SANDBOX/no-such-stamp" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 0' "$out/patch_gremlin.prom"
+    grep -Fxq 'patch_gremlin_apt_lists_timestamp_seconds 0' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_apt_lists_age_seconds' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_held_back_packages' "$out/patch_gremlin.prom"
+    grep -Fq 'node_reboot_required ' "$out/patch_gremlin.prom"
+    grep -Fxq 'patch_gremlin_last_run_status{status="unknown"} 1' "$out/patch_gremlin.prom"
+}
+
+@test "prometheus textfile: symlinked or future-dated apt lists and stamp fail closed" {
+    out="$SANDBOX/textfiles"; real_lists="$SANDBOX/real-lists"
+    mkdir -p "$out" "$real_lists"
+    : > "$real_lists/security.debian.org_dists_bookworm-security_InRelease"
+
+    # Symlinked lists dir
+    ln -s "$real_lists" "$SANDBOX/lists-link"
+    run env PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_LISTS_DIR="$SANDBOX/lists-link" \
+        PATCH_GREMLIN_APT_STAMP_FILE="$SANDBOX/no-such-stamp" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 0' "$out/patch_gremlin.prom"
+    grep -Fxq 'patch_gremlin_apt_lists_timestamp_seconds 0' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
+
+    # Symlinked release file inside lists dir
+    bad_lists="$SANDBOX/bad-lists"; mkdir -p "$bad_lists"
+    : > "$SANDBOX/target-release"
+    ln -s "$SANDBOX/target-release" "$bad_lists/security.debian.org_dists_bookworm-security_InRelease"
+    run env PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_LISTS_DIR="$bad_lists" \
+        PATCH_GREMLIN_APT_STAMP_FILE="$SANDBOX/no-such-stamp" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 0' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
+
+    # Future-dated release file (> now + 60)
+    future_lists="$SANDBOX/future-lists"; mkdir -p "$future_lists"
+    future_ts=$(( $(date +%s) + 3600 ))
+    : > "$future_lists/security.debian.org_dists_bookworm-security_InRelease"
+    touch -d "@$future_ts" "$future_lists/security.debian.org_dists_bookworm-security_InRelease"
+    run env PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_LISTS_DIR="$future_lists" \
+        PATCH_GREMLIN_APT_STAMP_FILE="$SANDBOX/no-such-stamp" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 0' "$out/patch_gremlin.prom"
+    grep -Fxq 'patch_gremlin_apt_lists_timestamp_seconds 0' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
+
+    # Symlinked stamp file
+    : > "$SANDBOX/real-stamp"
+    ln -s "$SANDBOX/real-stamp" "$SANDBOX/stamp-link"
+    run env PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_LISTS_DIR="$real_lists" \
+        PATCH_GREMLIN_APT_STAMP_FILE="$SANDBOX/stamp-link" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 0' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
+
+    # Future-dated stamp file
+    touch -d "@$future_ts" "$SANDBOX/real-stamp"
+    run env PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_LISTS_DIR="$real_lists" \
+        PATCH_GREMLIN_APT_STAMP_FILE="$SANDBOX/real-stamp" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 0' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
+}
+
+@test "prometheus textfile: failing apt-get -s upgrade fails closed and omits pending metrics" {
+    out="$SANDBOX/textfiles"; badbin="$SANDBOX/badbin"
+    mkdir -p "$out" "$badbin"
+    cat > "$badbin/apt-get" <<'EOF'
+#!/bin/bash
+echo "E: dpkg was interrupted" >&2
+exit 100
+EOF
+    chmod +x "$badbin/apt-get"
+
+    run env PATH="$badbin:$PATH" \
+        PATCH_GREMLIN_STATE_DIR="$SANDBOX/missing" \
+        PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 0' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_held_back_packages' "$out/patch_gremlin.prom"
+    grep -Fq 'patch_gremlin_apt_lists_timestamp_seconds ' "$out/patch_gremlin.prom"
+    grep -Fq 'patch_gremlin_reboot_required ' "$out/patch_gremlin.prom"
+    grep -Fxq 'patch_gremlin_last_run_status{status="unknown"} 1' "$out/patch_gremlin.prom"
+}
+
+@test "prometheus textfile: failing apt-cache policy fails closed and omits pending metrics" {
+    out="$SANDBOX/textfiles"; badbin="$SANDBOX/badbin-cache"
+    mkdir -p "$out" "$badbin"
+    cat > "$badbin/apt-cache" <<'EOF'
+#!/bin/bash
+echo "E: cache unreadable" >&2
+exit 100
+EOF
+    chmod +x "$badbin/apt-cache"
+
+    run env PATH="$badbin:$PATH" \
+        PATCH_GREMLIN_STATE_DIR="$SANDBOX/missing" \
+        PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-simulation.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 0' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_held_back_packages' "$out/patch_gremlin.prom"
+}
+
+@test "prometheus textfile: classifies Ubuntu security and ESM origins alongside Debian and Proxmox" {
+    out="$SANDBOX/textfiles"; mkdir -p "$out"
+    sim="$SANDBOX/ubuntu-sim.txt"
+    pol="$SANDBOX/ubuntu-pol.txt"
+    cat > "$sim" <<'EOF'
+Inst pkg-sec-ubuntu [1.0] (1.1 Ubuntu:24.04/noble-security [amd64])
+Inst pkg-ports-ubuntu [1.0] (1.1 Ubuntu:24.04/noble-security [arm64])
+Inst pkg-archive-sec [1.0] (1.1 Ubuntu:22.04/jammy-security [amd64])
+Inst pkg-esm-infra [1.0] (1.1 UbuntuESM:22.04/jammy-infra-security [amd64])
+Inst pkg-esm-apps [1.0] (1.1 UbuntuESMApps:22.04/jammy-esm-apps [amd64])
+Inst pkg-ubuntu-updates [1.0] (1.1 Ubuntu:24.04/noble-updates [amd64])
+Inst pkg-debian-sec [1.0] (1.1 Debian-Security:12/bookworm-security [amd64])
+Inst pkg-proxmox [1.0] (1.1 Proxmox:bookworm/pve-no-subscription [amd64])
+EOF
+    cat > "$pol" <<'EOF'
+pkg-sec-ubuntu:
+  Installed: 1.0
+  Candidate: 1.1
+  Version table:
+     1.1 500
+        500 http://archive.ubuntu.com/ubuntu noble-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages
+pkg-ports-ubuntu:
+  Installed: 1.0
+  Candidate: 1.1
+  Version table:
+     1.1 500
+        500 http://ports.ubuntu.com/ubuntu-ports noble-security/main arm64 Packages
+pkg-archive-sec:
+  Installed: 1.0
+  Candidate: 1.1
+  Version table:
+     1.1 500
+        500 https://archive.ubuntu.com/ubuntu jammy-security/universe amd64 Packages
+pkg-esm-infra:
+  Installed: 1.0
+  Candidate: 1.1
+  Version table:
+     1.1 510
+        510 https://esm.ubuntu.com/infra/ubuntu jammy-infra-security/main amd64 Packages
+pkg-esm-apps:
+  Installed: 1.0
+  Candidate: 1.1
+  Version table:
+     1.1 510
+        510 https://esm.ubuntu.com/apps/ubuntu jammy-esm-apps/main amd64 Packages
+pkg-ubuntu-updates:
+  Installed: 1.0
+  Candidate: 1.1
+  Version table:
+     1.1 500
+        500 http://archive.ubuntu.com/ubuntu noble-updates/main amd64 Packages
+ *** 1.0 500
+        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+pkg-debian-sec:
+  Installed: 1.0
+  Candidate: 1.1
+  Version table:
+     1.1 500
+        500 http://security.debian.org/debian-security bookworm-security/main amd64 Packages
+pkg-proxmox:
+  Installed: 1.0
+  Candidate: 1.1
+  Version table:
+     1.1 500
+        500 https://download.proxmox.com/debian/pve bookworm/pve-no-subscription amd64 Packages
+EOF
+    run env PATCH_GREMLIN_STATE_DIR="$SANDBOX/missing" \
+        PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$sim" \
+        PATCH_GREMLIN_APT_POLICY_FILE="$pol" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 1' "$out/patch_gremlin.prom"
+    grep -Fxq 'patch_gremlin_pending_packages{kind="all"} 8' "$out/patch_gremlin.prom"
+    grep -Fxq 'patch_gremlin_pending_packages{kind="security"} 6' "$out/patch_gremlin.prom"
+    grep -Fxq 'patch_gremlin_pending_packages{kind="proxmox"} 1' "$out/patch_gremlin.prom"
+}
+
+@test "prometheus textfile: emits exactly one HELP and TYPE header per emitted metric" {
+    out="$SANDBOX/textfiles"; mkdir -p "$out"
+    run env PATCH_GREMLIN_STATE_DIR="$SANDBOX/missing" \
+        PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-simulation.txt" \
+        PATCH_GREMLIN_APT_POLICY_FILE="$FIXTURES/apt-policy.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    python3 - "$out/patch_gremlin.prom" <<'PY'
+import re
+import sys
+
+helps = {}
+types = {}
+metrics = set()
+with open(sys.argv[1], encoding="utf-8") as fh:
+    for raw in fh:
+        line = raw.rstrip("\n")
+        if not line:
+            continue
+        m_help = re.match(r"^# HELP ([a-z_]+) .+$", line)
+        if m_help:
+            name = m_help.group(1)
+            helps[name] = helps.get(name, 0) + 1
+            continue
+        m_type = re.match(r"^# TYPE ([a-z_]+) gauge$", line)
+        if m_type:
+            name = m_type.group(1)
+            types[name] = types.get(name, 0) + 1
+            continue
+        m_val = re.match(r"^([a-z_]+)(\{[^}]*\})? -?[0-9]+(\.[0-9]+)?$", line)
+        assert m_val, f"unexpected line: {line!r}"
+        metrics.add(m_val.group(1))
+
+assert metrics, "no metrics emitted"
+assert set(helps.keys()) == metrics, f"HELP mismatch: {set(helps) ^ metrics}"
+assert set(types.keys()) == metrics, f"TYPE mismatch: {set(types) ^ metrics}"
+assert all(v == 1 for v in helps.values()), f"duplicate HELP: {helps}"
+assert all(v == 1 for v in types.values()), f"duplicate TYPE: {types}"
+PY
 }

@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add APT list freshness validation (`PATCH_GREMLIN_APT_STAMP_FILE`,
+  `PATCH_GREMLIN_APT_LISTS_DIR`) to `monitoring/prometheus-textfile.sh`,
+  emitting `patch_gremlin_apt_lists_timestamp_seconds`,
+  `patch_gremlin_apt_lists_age_seconds`, and `patch_gremlin_collector_success`.
+- Classify Ubuntu security and Ubuntu Pro ESM repositories
+  (`security.ubuntu.com`, `ports.ubuntu.com`, `archive.ubuntu.com`,
+  `esm.ubuntu.com` with `-security/`, `esm-infra/`, or `esm-apps/` suites)
+  under `patch_gremlin_pending_packages{kind="security"}` alongside Debian
+  security origins.
+- Emit complete `# HELP` and `# TYPE` gauge metadata for every emitted metric
+  in `patch_gremlin.prom`.
+
+### Fixed
+
+- Fail closed in `monitoring/prometheus-textfile.sh` when APT list freshness,
+  `apt-get -s upgrade`, or `apt-cache policy` fails: emit
+  `patch_gremlin_collector_success 0` and omit `patch_gremlin_pending_packages`
+  and `patch_gremlin_held_back_packages` instead of reporting deceptive zeros.
+- Fix the `NOTIFY_ON=changes` early exit in `update-notifier.sh` on
+  `no-updates` runs so closing Healthchecks.io success pings and SIEM JSONL
+  events still run while chat backends remain silent and `--dry-run` stays
+  side-effect-free.
+- Allowlist and validate `PATCH_GREMLIN_EVENTS_FILE` and
+  `PATCH_GREMLIN_EVENTS_MAX_BYTES` in `update-notifier.sh` manual
+  `load_secrets()` so hand runs match systemd `EnvironmentFile=` behavior.
+- Pre-create `PROMETHEUS_TEXTFILE_DIR` (mode `0755`, `root:root`) and the
+  `EVENTS_FILE` parent directory (mode `0750`, `root:root`) in
+  `setup-unattended-upgrades.sh` while refusing symlinks, preventing systemd
+  `ReadWritePaths=` `226/NAMESPACE` failures.
+
 ## [2.1.1] - 2026-12-06
 
 ### Fixed
