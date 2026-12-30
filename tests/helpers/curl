@@ -2,7 +2,7 @@
 # Test stub for curl. Records args + payload to $STUB_CAPTURE_DIR, emits $STUB_HTTP_CODE.
 count=0
 for f in "$STUB_CAPTURE_DIR"/call-*; do
-    if [[ -e "$f" ]]; then
+    if [[ -e "$f" || -L "$f" ]]; then
         count=$((count + 1))
     fi
 done
