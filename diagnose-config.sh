@@ -32,10 +32,20 @@ EOF
 RUN_TEST=true
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --no-test)    RUN_TEST=false ;;
-        -h|--help)    usage; exit 0 ;;
-        -V|--version) echo "patch-gremlin $PATCH_GREMLIN_VERSION"; exit 0 ;;
-        *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+        --no-test) RUN_TEST=false ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        -V | --version)
+            echo "patch-gremlin $PATCH_GREMLIN_VERSION"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
     esac
     shift
 done
@@ -82,7 +92,7 @@ if [[ -f "$CONFIG_DIR/secrets.conf" ]]; then
     if [[ $EUID -eq 0 ]]; then
         found=0
         for key in DISCORD_WEBHOOK SLACK_WEBHOOK TEAMS_WEBHOOK MATRIX_WEBHOOK \
-                   MATRIX_HOMESERVER NTFY_URL GOTIFY_URL GENERIC_WEBHOOK_URL; do
+            MATRIX_HOMESERVER NTFY_URL GOTIFY_URL GENERIC_WEBHOOK_URL; do
             if grep -qE "^${key}=\"?[^\"[:space:]]+\"?$" "$CONFIG_DIR/secrets.conf" 2>/dev/null; then
                 echo -e "   ${GREEN}✓${NC} ${key%%_*} configured"
                 found=$((found + 1))
@@ -148,8 +158,8 @@ fi
 echo ""
 echo -e "${YELLOW}5. Recent log entries${NC}"
 if command -v journalctl &>/dev/null; then
-    journalctl -t patch-gremlin -n 10 --no-pager 2>/dev/null | sed 's/^/   /' \
-        || echo "   (none found)"
+    journalctl -t patch-gremlin -n 10 --no-pager 2>/dev/null | sed 's/^/   /' ||
+        echo "   (none found)"
 else
     echo "   journalctl not available"
 fi
@@ -164,15 +174,15 @@ elif [[ ! -x "$NOTIFIER" ]]; then
     echo "   Skipped (notifier not installed)"
 else
     mkdir -p /etc/systemd/system/update-notifier.service.d
-    printf '[Service]\nEnvironment="PATCH_GREMLIN_DRY_RUN=true"\n' > "$DROPIN"
+    printf '[Service]\nEnvironment="PATCH_GREMLIN_DRY_RUN=true"\n' >"$DROPIN"
     systemctl daemon-reload
     if systemctl start update-notifier.service 2>&1; then
         exitcode="$(systemctl show update-notifier.service --property=ExecMainStatus --value)"
     else
         exitcode=1
     fi
-    journalctl -u update-notifier.service -n 20 --no-pager --since "1 minute ago" 2>/dev/null \
-        | grep -v '^--' | sed 's/^/   /'
+    journalctl -u update-notifier.service -n 20 --no-pager --since "1 minute ago" 2>/dev/null |
+        grep -v '^--' | sed 's/^/   /'
     if [[ "$exitcode" == "0" ]]; then
         echo -e "   ${GREEN}✓${NC} Dry run completed successfully"
     else

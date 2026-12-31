@@ -38,21 +38,43 @@ EOF
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -y|--yes)       ASSUME_YES=true ;;
-        -s|--skip-live) SKIP_LIVE=true ;;
-        -h|--help)      usage; exit 0 ;;
-        -V|--version)   echo "patch-gremlin $PATCH_GREMLIN_VERSION"; exit 0 ;;
-        *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+        -y | --yes) ASSUME_YES=true ;;
+        -s | --skip-live) SKIP_LIVE=true ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        -V | --version)
+            echo "patch-gremlin $PATCH_GREMLIN_VERSION"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
     esac
     shift
 done
 
 # Plain assignment, not ((PASSED++)) - post-increment returns the OLD value,
 # so the first ((x++)) returns status 1 and kills the script under `set -e`.
-pass() { PASSED=$((PASSED + 1)); echo -e "${GREEN}✓${NC} $*"; }
-fail() { FAILED=$((FAILED + 1)); echo -e "${RED}✗${NC} $*"; }
-skip() { SKIPPED=$((SKIPPED + 1)); echo -e "${YELLOW}·${NC} $* (skipped)"; }
-head2() { echo ""; echo -e "${BLUE}═══ $* ═══${NC}"; }
+pass() {
+    PASSED=$((PASSED + 1))
+    echo -e "${GREEN}✓${NC} $*"
+}
+fail() {
+    FAILED=$((FAILED + 1))
+    echo -e "${RED}✗${NC} $*"
+}
+skip() {
+    SKIPPED=$((SKIPPED + 1))
+    echo -e "${YELLOW}·${NC} $* (skipped)"
+}
+head2() {
+    echo ""
+    echo -e "${BLUE}═══ $* ═══${NC}"
+}
 
 echo -e "${BLUE}╔═══════════════════════════════════════════════════════╗${NC}"
 echo -e "${BLUE}║      Patch Gremlin Deployment Test v${PATCH_GREMLIN_VERSION}             ║${NC}"
@@ -67,9 +89,13 @@ fi
 head2 "Environment"
 # ---------------------------------------------------------------------------
 if [[ -f /etc/debian_version ]]; then
-    OS_TYPE=debian; UPDATE_TIMER=apt-daily-upgrade.timer; UPGRADE_UNIT=apt-daily-upgrade.service
+    OS_TYPE=debian
+    UPDATE_TIMER=apt-daily-upgrade.timer
+    UPGRADE_UNIT=apt-daily-upgrade.service
 elif [[ -f /etc/redhat-release ]] || [[ -f /etc/system-release ]]; then
-    OS_TYPE=rhel;   UPDATE_TIMER=dnf-automatic.timer;     UPGRADE_UNIT=dnf-automatic.service
+    OS_TYPE=rhel
+    UPDATE_TIMER=dnf-automatic.timer
+    UPGRADE_UNIT=dnf-automatic.service
 else
     echo -e "${RED}Unsupported OS${NC}" >&2
     exit 2
@@ -80,9 +106,9 @@ pass "Detected OS type: $OS_TYPE"
 head2 "Installation"
 # ---------------------------------------------------------------------------
 for f in /usr/local/bin/update-notifier.sh \
-         /usr/local/bin/patch-gremlin-health-check.sh \
-         /etc/systemd/system/update-notifier.service \
-         "/etc/systemd/system/${UPGRADE_UNIT}.d/patch-gremlin.conf"; do
+    /usr/local/bin/patch-gremlin-health-check.sh \
+    /etc/systemd/system/update-notifier.service \
+    "/etc/systemd/system/${UPGRADE_UNIT}.d/patch-gremlin.conf"; do
     if [[ -e "$f" ]]; then pass "Present: $f"; else fail "Missing: $f"; fi
 done
 
@@ -105,7 +131,7 @@ if [[ -f /etc/update-notifier/secrets.conf ]]; then
     fi
     endpoints=0
     for key in DISCORD_WEBHOOK SLACK_WEBHOOK TEAMS_WEBHOOK MATRIX_WEBHOOK \
-               MATRIX_HOMESERVER NTFY_URL GOTIFY_URL GENERIC_WEBHOOK_URL; do
+        MATRIX_HOMESERVER NTFY_URL GOTIFY_URL GENERIC_WEBHOOK_URL; do
         if grep -qE "^${key}=\"?[^\"[:space:]]+\"?$" /etc/update-notifier/secrets.conf; then
             endpoints=$((endpoints + 1))
         fi
@@ -180,7 +206,8 @@ if [[ "$OS_TYPE" == "debian" ]]; then
     echo "  Upgradable packages: ${upgradable:-0}"
 else
     # dnf check-update exits 100 when updates exist - not an error.
-    out="$(dnf check-update -q 2>/dev/null)"; rc=$?
+    out="$(dnf check-update -q 2>/dev/null)"
+    rc=$?
     if [[ $rc -eq 0 || $rc -eq 100 ]]; then
         upgradable="$(printf '%s\n' "$out" | grep -cvE '^(Last metadata|Obsoleting|Security:|$)' || true)"
         upgradable="${upgradable//[^0-9]/}"

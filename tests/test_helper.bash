@@ -51,7 +51,7 @@ load_notifier() {
 }
 
 write_secrets() {
-    cat > "$PATCH_GREMLIN_SECRETS_FILE" <<EOF
+    cat >"$PATCH_GREMLIN_SECRETS_FILE" <<EOF
 SECRET_MODE="local"
 $*
 EOF
@@ -70,7 +70,10 @@ assert_payloads_valid_json() {
             return 1
         fi
     done
-    [[ $found -eq 1 ]] || { echo "no payloads captured" >&2; return 1; }
+    [[ $found -eq 1 ]] || {
+        echo "no payloads captured" >&2
+        return 1
+    }
     return 0
 }
 

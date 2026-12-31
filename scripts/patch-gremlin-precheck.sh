@@ -71,11 +71,11 @@ log_msg() {
 }
 
 sanitize_reason() {
-    printf '%s' "$1" \
-        | tr '\r\n\t' '   ' \
-        | tr -cd '[:print:]' \
-        | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' \
-        | cut -c1-256
+    printf '%s' "$1" |
+        tr '\r\n\t' '   ' |
+        tr -cd '[:print:]' |
+        sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' |
+        cut -c1-256
 }
 
 run_bounded() {
@@ -111,7 +111,7 @@ validate_dir_for_file() {
         log_msg "Refusing state directory with unexpected owner"
         return 1
     fi
-    if (( (8#$mode & 8#1022) != 0 )); then
+    if (((8#$mode & 8#1022) != 0)); then
         log_msg "Refusing writable or sticky state directory"
         return 1
     fi
@@ -138,7 +138,7 @@ write_precheck_file_to() {
         printf 'precheck_epoch=%s\n' "$epoch"
         printf 'quorum_status=%s\n' "$quorum_status"
         printf 'quorum_ok=%s\n' "$quorum_ok"
-    } > "$PRECHECK_TMP"; then
+    } >"$PRECHECK_TMP"; then
         rm -f -- "$PRECHECK_TMP"
         PRECHECK_TMP=""
         return 1
@@ -213,7 +213,7 @@ check_fs_space() {
     df_out="$(run_bounded df -Pm -- "$path" 2>/dev/null)"
     df_rc=$?
     set -e
-    if (( df_rc != 0 )); then
+    if ((df_rc != 0)); then
         add_failure "cannot determine free space on ${label}"
         return 0
     fi
@@ -222,7 +222,7 @@ check_fs_space() {
         add_failure "cannot parse free space on ${label}"
         return 0
     fi
-    if (( avail < min_mib )); then
+    if ((avail < min_mib)); then
         add_failure "insufficient free space on ${label} (${avail} MiB available, need ${min_mib} MiB)"
     fi
 }
@@ -237,7 +237,7 @@ check_dpkg_audit() {
     audit_out="$(run_bounded dpkg --audit 2>&1)"
     audit_rc=$?
     set -e
-    if (( audit_rc != 0 )); then
+    if ((audit_rc != 0)); then
         add_failure "dpkg --audit failed (exit ${audit_rc})"
     elif [[ -n "${audit_out//[[:space:]]/}" ]]; then
         add_failure "dpkg --audit reported package database issues"
@@ -282,7 +282,7 @@ check_proxmox_quorum() {
     pvecm_out="$(run_bounded pvecm status 2>&1)"
     pvecm_rc=$?
     set -e
-    if (( pvecm_rc == 0 )) && printf '%s\n' "$pvecm_out" | grep -Eq '^[[:space:]]*Quorate:[[:space:]]+Yes[[:space:]]*$'; then
+    if ((pvecm_rc == 0)) && printf '%s\n' "$pvecm_out" | grep -Eq '^[[:space:]]*Quorate:[[:space:]]+Yes[[:space:]]*$'; then
         QUORUM_STATUS="ok"
         QUORUM_OK="1"
     else
@@ -296,11 +296,11 @@ main() {
     trap cleanup EXIT
     if [[ $# -gt 0 ]]; then
         case "$1" in
-            -h|--help)
+            -h | --help)
                 usage
                 exit 0
                 ;;
-            -V|--version)
+            -V | --version)
                 printf 'patch-gremlin-precheck %s\n' "$PATCH_GREMLIN_VERSION"
                 exit 0
                 ;;

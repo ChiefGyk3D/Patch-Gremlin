@@ -22,14 +22,14 @@ read_state() {
     if [[ "$(id -u)" -ne 0 ]]; then
         expected="$(id -u)"
     fi
-    (( (8#$mode & 022) == 0 )) || return 1
+    (((8#$mode & 022) == 0)) || return 1
     [[ "$owner" == "$expected" ]] || return 1
     while IFS= read -r line || [[ -n "$line" ]]; do
         [[ "$line" == *=* ]] || continue
         key="${line%%=*}"
         value="${line#*=}"
         case "$key" in
-            last_run_epoch|last_success_epoch|held_back_count)
+            last_run_epoch | last_success_epoch | held_back_count)
                 if [[ "$value" =~ ^[0-9]+$ ]]; then
                     printf -v "$key" %s "$value"
                 fi
@@ -40,7 +40,7 @@ read_state() {
                 fi
                 ;;
         esac
-    done < "$file"
+    done <"$file"
 }
 
 read_precheck_one() {
@@ -57,7 +57,7 @@ read_precheck_one() {
     if [[ "$(id -u)" -ne 0 ]]; then
         expected="$(id -u)"
     fi
-    (( (8#$mode & 022) == 0 )) || return 1
+    (((8#$mode & 022) == 0)) || return 1
     [[ "$owner" == "$expected" ]] || return 1
     while IFS= read -r line || [[ -n "$line" ]]; do
         [[ "$line" == *=* ]] || continue
@@ -85,7 +85,7 @@ read_precheck_one() {
                 fi
                 ;;
         esac
-    done < "$file"
+    done <"$file"
     [[ -n "$parsed_status" ]] || return 1
     PRECHECK_ONE_STATUS="$parsed_status"
     PRECHECK_ONE_QUORUM="$parsed_quorum"
@@ -98,7 +98,7 @@ read_precheck() {
     local candidate best_status="" best_quorum="" best_quorum_ok="" best_epoch=-1
     for candidate in "$PRECHECK_FILE" "$FALLBACK_PRECHECK_FILE"; do
         if read_precheck_one "$candidate"; then
-            if (( PRECHECK_ONE_EPOCH >= best_epoch )); then
+            if ((PRECHECK_ONE_EPOCH >= best_epoch)); then
                 best_status="$PRECHECK_ONE_STATUS"
                 best_quorum="$PRECHECK_ONE_QUORUM"
                 best_quorum_ok="$PRECHECK_ONE_QUORUM_OK"
@@ -142,16 +142,22 @@ read_precheck() {
 }
 
 state_ok=false
-if read_state "$STATE_FILE" && (( last_run_epoch > 0 )) && (( $(date +%s) - last_run_epoch <= STALE_SECONDS )); then state_ok=true; fi
-if [[ "$state_ok" != true ]]; then last_status=unknown
-elif [[ "$last_status" == no-updates || "$last_status" == updates-available ]]; then last_status=none
-elif [[ "$last_status" == error ]]; then last_status=failed
+if read_state "$STATE_FILE" && ((last_run_epoch > 0)) && (($(date +%s) - last_run_epoch <= STALE_SECONDS)); then state_ok=true; fi
+if [[ "$state_ok" != true ]]; then
+    last_status=unknown
+elif [[ "$last_status" == no-updates || "$last_status" == updates-available ]]; then
+    last_status=none
+elif [[ "$last_status" == error ]]; then
+    last_status=failed
 fi
 [[ "$last_status" == updated && "$last_success_epoch" -eq 0 ]] && last_success_epoch="$last_run_epoch"
 
 simulation=""
-if [[ -r "${PATCH_GREMLIN_APT_SIMULATION_FILE:-}" ]]; then simulation="$(<"$PATCH_GREMLIN_APT_SIMULATION_FILE")"
-elif command -v apt-get >/dev/null 2>&1; then simulation="$(apt-get -s upgrade 2>/dev/null || true)"; fi
+if [[ -r "${PATCH_GREMLIN_APT_SIMULATION_FILE:-}" ]]; then
+    simulation="$(<"$PATCH_GREMLIN_APT_SIMULATION_FILE")"
+elif command -v apt-get >/dev/null 2>&1; then
+    simulation="$(apt-get -s upgrade 2>/dev/null || true)"
+fi
 
 declare -A pending_candidates=() candidate_kind=()
 while IFS= read -r package; do
@@ -164,7 +170,7 @@ pending_all="${#pending_candidates[@]}"
 policy=""
 if [[ -r "${PATCH_GREMLIN_APT_POLICY_FILE:-}" ]]; then
     policy="$(<"$PATCH_GREMLIN_APT_POLICY_FILE")"
-elif (( pending_all > 0 )) && command -v apt-cache >/dev/null 2>&1; then
+elif ((pending_all > 0)) && command -v apt-cache >/dev/null 2>&1; then
     mapfile -t policy_packages < <(printf '%s\n' "${!pending_candidates[@]}" | LC_ALL=C sort)
     policy="$(apt-cache policy "${policy_packages[@]}" 2>/dev/null || true)"
 fi
@@ -223,7 +229,7 @@ reboot_since=0
 if [[ -f "$REBOOT_FILE" && ! -L "$REBOOT_FILE" ]]; then
     reboot=1
     reboot_mtime="$(stat -c '%Y' -- "$REBOOT_FILE" 2>/dev/null || printf '0')"
-    if [[ "$reboot_mtime" =~ ^[0-9]+$ ]] && (( reboot_mtime > 0 && reboot_mtime <= now )); then
+    if [[ "$reboot_mtime" =~ ^[0-9]+$ ]] && ((reboot_mtime > 0 && reboot_mtime <= now)); then
         reboot_since="$reboot_mtime"
     fi
 fi
@@ -253,14 +259,17 @@ validate_textfile_dir() {
         echo "Refusing Prometheus textfile directory with an unexpected owner" >&2
         return 1
     fi
-    if (( (8#$mode & 8#1022) != 0 )); then
+    if (((8#$mode & 8#1022) != 0)); then
         echo "Refusing writable or sticky Prometheus textfile directory" >&2
         return 1
     fi
 }
 
 validate_textfile_dir || exit 1
-[[ ! -L "$OUTPUT_FILE" ]] || { echo "Refusing symlinked Prometheus output file" >&2; exit 1; }
+[[ ! -L "$OUTPUT_FILE" ]] || {
+    echo "Refusing symlinked Prometheus output file" >&2
+    exit 1
+}
 umask 022
 tmp="$(mktemp "$TEXTFILE_DIR/.patch_gremlin.prom.tmp.XXXXXX")" || exit 1
 trap 'rm -f "$tmp"' EXIT
