@@ -1379,6 +1379,7 @@ write_event() {
         return 0
     fi
     if ! printf '%s\n' "$line" | python3 -I -c '
+import fcntl
 import grp
 import os
 import stat
@@ -1462,6 +1463,7 @@ try:
                     sys.stderr.write("events ancestor directory is group-writable without sticky bit\n")
                     sys.exit(1)
 
+    fcntl.flock(dir_fd, fcntl.LOCK_EX)
     open_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
     fd = os.open(base, open_flags, 0o600, dir_fd=dir_fd)
     fst = os.fstat(fd)

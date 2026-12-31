@@ -355,6 +355,20 @@ EOF
     grep -Fxq 'patch_gremlin_pending_packages{kind="proxmox"} 1' "$out/patch_gremlin.prom"
     grep -Fxq 'patch_gremlin_held_back_packages 2' "$out/patch_gremlin.prom"
     [ ! -e "$marker" ]
+
+    # An unrecognized or hostile Inst package token must never execute and must fail closed.
+    hostile_sim="$SANDBOX/hostile-sim.txt"
+    cp "$FIXTURES/apt-simulation-policy.txt" "$hostile_sim"
+    printf '\nInst evil$(touch${IFS}$PATCH_GREMLIN_TEST_MARKER) [1] (2 Unknown:stable [amd64])\n' >>"$hostile_sim"
+    run env PATCH_GREMLIN_STATE_DIR="$SANDBOX/missing" PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$hostile_sim" \
+        PATCH_GREMLIN_APT_POLICY_FILE="$FIXTURES/apt-policy-proxmox.txt" \
+        PATCH_GREMLIN_TEST_MARKER="$marker" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    [ ! -e "$marker" ]
+    grep -Fxq 'patch_gremlin_collector_success 0' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
 }
 
 @test "prometheus textfile: malformed policy never becomes a trusted origin" {

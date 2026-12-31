@@ -12,9 +12,12 @@ parent, rejects `.` or `..` path segments, rejects untrusted ownership or
 non-sticky group/world-writable ancestors (while permitting root-owned `gid 0`
 and Ubuntu's stock `root:syslog`/`adm` `/var/log`), rejects group/world-writable
 or sticky target directories, and refuses symlinked paths so systemd
-`ReadWritePaths=` never fails with `226/NAMESPACE`. At the cap, the current
-file moves to `.1` before the next event is written using no-follow
-directory-descriptor opens.
+`ReadWritePaths=` never fails with `226/NAMESPACE`. Directory creation uses
+no-follow directory-descriptor traversal, and event writes plus `.1` rotation
+are serialized with an exclusive `flock` on the events directory descriptor so
+concurrent runs cannot race rotation. On Ubuntu hosts where stock `/var/log` is
+group-writable by `syslog`, operators who want strictly root-only ancestors can
+set `EVENTS_FILE=/var/lib/patch-gremlin/events.jsonl`.
 
 Each object has stable keys: `schema`, `timestamp`, `host`, `status`,
 `upgraded_count`, `security_count`, `held_back_count`, `reboot_required`,

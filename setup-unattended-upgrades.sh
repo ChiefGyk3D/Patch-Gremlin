@@ -901,6 +901,94 @@ validate_managed_dir() {
 ensure_managed_dir() {
     local raw_path="$1" mode="$2" label="$3" target
     validate_managed_dir "$raw_path" "$label"
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -I -c '
+import grp
+import os
+import stat
+import sys
+
+pg_root, raw_path, mode_s, label = sys.argv[1:5]
+target_mode = int(mode_s, 8)
+expected_uid = 0 if os.geteuid() == 0 else os.geteuid()
+parts = [p for p in raw_path.split("/") if p]
+if not raw_path.startswith("/") or not parts or ".." in parts or "." in parts:
+    sys.stderr.write(f"Invalid path for {label}\n")
+    sys.exit(1)
+
+def ancestor_group_allowed(logical_path, st):
+    if st.st_uid == 0 and st.st_gid == 0:
+        return True
+    if st.st_uid == 0 and logical_path == "/var/log":
+        try:
+            return grp.getgrgid(st.st_gid).gr_name in ("syslog", "adm")
+        except KeyError:
+            return False
+    return False
+
+dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+dir_fd = -1
+try:
+    base_dir = pg_root if pg_root else "/"
+    dir_fd = os.open(base_dir, dir_flags)
+    root_st = os.fstat(dir_fd)
+    if not stat.S_ISDIR(root_st.st_mode):
+        sys.stderr.write(f"Base directory check failed for {label}\n")
+        sys.exit(1)
+    if not pg_root and root_st.st_uid != 0:
+        sys.stderr.write(f"Root directory check failed for {label}\n")
+        sys.exit(1)
+
+    logical = ""
+    allowed_uids = (0,) if expected_uid == 0 else (0, expected_uid)
+    for idx, comp in enumerate(parts):
+        logical += "/" + comp
+        is_leaf = idx == len(parts) - 1
+        try:
+            next_fd = os.open(comp, dir_flags, dir_fd=dir_fd)
+        except FileNotFoundError:
+            create_mode = target_mode if is_leaf else 0o755
+            created = False
+            try:
+                os.mkdir(comp, create_mode, dir_fd=dir_fd)
+                created = True
+            except FileExistsError:
+                pass
+            next_fd = os.open(comp, dir_flags, dir_fd=dir_fd)
+            if created:
+                if expected_uid == 0:
+                    os.fchown(next_fd, 0, 0)
+                os.fchmod(next_fd, create_mode)
+        os.close(dir_fd)
+        dir_fd = next_fd
+        st = os.fstat(dir_fd)
+        if not stat.S_ISDIR(st.st_mode):
+            sys.stderr.write(f"{logical} is not a directory for {label}\n")
+            sys.exit(1)
+        if st.st_uid not in allowed_uids:
+            sys.stderr.write(f"{logical} has an unexpected owner for {label}\n")
+            sys.exit(1)
+        if is_leaf:
+            if (st.st_mode & 0o1022) != 0:
+                sys.stderr.write(f"{logical} has unsafe permissions for {label}\n")
+                sys.exit(1)
+        else:
+            if (st.st_mode & 0o002) != 0 and (st.st_mode & 0o1000) == 0:
+                sys.stderr.write(f"{logical} has unsafe permissions for {label}\n")
+                sys.exit(1)
+            if (st.st_mode & 0o020) != 0 and (st.st_mode & 0o1000) == 0:
+                if not ancestor_group_allowed(logical, st):
+                    sys.stderr.write(f"{logical} has unsafe permissions for {label}\n")
+                    sys.exit(1)
+except OSError as exc:
+    sys.stderr.write(f"Failed to prepare {label}: {exc}\n")
+    sys.exit(1)
+finally:
+    if dir_fd >= 0:
+        os.close(dir_fd)
+' "${PG_ROOT:-}" "$raw_path" "$mode" "$label" || die "Failed to safely create $label ($raw_path)"
+        return 0
+    fi
     target="$(p "$raw_path")"
     if [[ ! -d "$target" ]]; then
         if [[ $EUID -eq 0 ]]; then
@@ -909,6 +997,7 @@ ensure_managed_dir() {
             install -d -m "$mode" -- "$target"
         fi
     fi
+    validate_managed_dir "$raw_path" "$label"
 }
 
 validate_events_path() {

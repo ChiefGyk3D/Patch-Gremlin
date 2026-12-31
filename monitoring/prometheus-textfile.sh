@@ -172,7 +172,14 @@ pending_all=0
 if [[ "$apt_ok" == true ]]; then
     sim_packages=""
     if ! sim_packages="$(printf '%s\n' "$simulation" | awk '
-        /^Inst / && $2 ~ /^[a-z0-9][a-z0-9+.-]*(:[a-z0-9]+)?$/ { print $2 }
+        /^Inst / {
+            if ($2 ~ /^[a-z0-9][a-z0-9+.-]*(:[a-z0-9]+)?$/) {
+                print $2
+            } else {
+                bad = 1
+            }
+        }
+        END { if (bad) exit 1 }
     ')"; then
         apt_ok=false
     else
