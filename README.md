@@ -123,9 +123,14 @@ All new backends are off by default and require explicit opt-in:
 - [SIEM JSONL events](docs/siem-events-backend.md) provide a stable schema,
   capped rotation, and matching syslog fields.
 
-The Prometheus output intentionally exports both
+The Prometheus textfile collector exports complete `# HELP` and `# TYPE`
+metadata, APT list freshness (`patch_gremlin_apt_lists_timestamp_seconds`,
+`patch_gremlin_apt_lists_age_seconds`), fail-closed collection status
+(`patch_gremlin_collector_success`), Debian and Ubuntu/ESM security origin
+counts (`patch_gremlin_pending_packages`), and both
 `patch_gremlin_reboot_required` and `node_reboot_required` for compatibility
-with the repository's alert draft.
+with the repository's alert draft. See
+[docs/prometheus-backend.md](docs/prometheus-backend.md) for full details.
 
 ### Interactive Setup
 

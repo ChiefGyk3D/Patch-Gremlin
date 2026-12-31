@@ -15,3 +15,8 @@ Configure one secret and leave it blank to disable the backend:
 
 The URL is passed through a mode-600 curl configuration file, not process
 arguments or logs. Failure text is flattened and limited to 1024 characters.
+
+When `PATCH_GREMLIN_NOTIFY_ON=changes` skips chat backends on a `no-updates`
+run, the health-check backend still sends its closing success ping (with the
+same `rid` as `/start`) so the check does not time out. Dry runs remain
+side-effect-free and never send live pings.

@@ -654,7 +654,14 @@ EOF
     default_install ENABLE_PROMETHEUS=true ENABLE_EVENTS=true \
         PROMETHEUS_TEXTFILE_DIR=/var/lib/node_exporter/textfile_collector \
         EVENTS_FILE=/var/log/patch-gremlin/events.jsonl EVENTS_MAX_BYTES=2048
+    [ "$status" -eq 0 ]
     [ -x "$ROOTDIR/usr/local/bin/patch-gremlin-prometheus-textfile.sh" ]
+    [ -d "$ROOTDIR/var/lib/node_exporter/textfile_collector" ]
+    [ ! -L "$ROOTDIR/var/lib/node_exporter/textfile_collector" ]
+    [ "$(stat -c '%a' "$ROOTDIR/var/lib/node_exporter/textfile_collector")" = "755" ]
+    [ -d "$ROOTDIR/var/log/patch-gremlin" ]
+    [ ! -L "$ROOTDIR/var/log/patch-gremlin" ]
+    [ "$(stat -c '%a' "$ROOTDIR/var/log/patch-gremlin")" = "750" ]
     grep -Fq 'OnUnitActiveSec=5min' "$ROOTDIR/etc/systemd/system/patch-gremlin-prometheus.timer"
     grep -Fxq 'ProtectSystem=strict' "$ROOTDIR/etc/systemd/system/patch-gremlin-prometheus.service"
     grep -Fxq 'ReadWritePaths=/var/lib/node_exporter/textfile_collector' "$ROOTDIR/etc/systemd/system/patch-gremlin-prometheus.service"
@@ -663,6 +670,158 @@ EOF
     grep -Fxq 'ProtectHome=true' "$ROOTDIR/etc/systemd/system/patch-gremlin-prometheus.service"
     grep -Fxq 'PATCH_GREMLIN_EVENTS_FILE=/var/log/patch-gremlin/events.jsonl' "$ROOTDIR/etc/update-notifier/env"
     grep -Fq 'ReadWritePaths=/var/lib/patch-gremlin /run /var/log/patch-gremlin' "$ROOTDIR/etc/systemd/system/update-notifier.service"
+}
+
+@test "setup: refuses symlinked PROMETHEUS_TEXTFILE_DIR and EVENTS_FILE parent directory" {
+    mkdir -p "$ROOTDIR/var/lib/node_exporter" "$SANDBOX/prom-real"
+    ln -s "$SANDBOX/prom-real" "$ROOTDIR/var/lib/node_exporter/textfile_collector"
+    default_install ENABLE_PROMETHEUS=true \
+        PROMETHEUS_TEXTFILE_DIR=/var/lib/node_exporter/textfile_collector
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"symlink"* ]]
+    [ ! -e "$ROOTDIR/etc/systemd/system/patch-gremlin-prometheus.service" ]
+
+    rm -f "$ROOTDIR/var/lib/node_exporter/textfile_collector"
+    mkdir -p "$ROOTDIR/var/log" "$SANDBOX/events-real"
+    ln -s "$SANDBOX/events-real" "$ROOTDIR/var/log/patch-gremlin"
+    default_install ENABLE_EVENTS=true \
+        EVENTS_FILE=/var/log/patch-gremlin/events.jsonl
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"symlink"* ]]
+    [ ! -e "$ROOTDIR/etc/systemd/system/update-notifier.service" ]
+}
+
+@test "setup: refuses writable or sticky events parent, writable target, and oversized EVENTS_MAX_BYTES" {
+    mkdir -p "$ROOTDIR/var/log/patch-gremlin"
+    chmod 777 "$ROOTDIR/var/log/patch-gremlin"
+    default_install ENABLE_EVENTS=true EVENTS_FILE=/var/log/patch-gremlin/events.jsonl
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"unsafe permissions"* ]]
+
+    chmod 750 "$ROOTDIR/var/log/patch-gremlin"
+    : > "$ROOTDIR/var/log/patch-gremlin/events.jsonl"
+    chmod 666 "$ROOTDIR/var/log/patch-gremlin/events.jsonl"
+    default_install ENABLE_EVENTS=true EVENTS_FILE=/var/log/patch-gremlin/events.jsonl
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"unsafe permissions"* ]]
+
+    chmod 600 "$ROOTDIR/var/log/patch-gremlin/events.jsonl"
+    default_install ENABLE_EVENTS=true EVENTS_FILE=/var/log/patch-gremlin/events.jsonl \
+        EVENTS_MAX_BYTES=18446744073709551616
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"EVENTS_MAX_BYTES"* ]]
+}
+
+@test "setup: refuses root '/' and dot path segments in PROMETHEUS_TEXTFILE_DIR and EVENTS_FILE" {
+    default_install ENABLE_PROMETHEUS=true PROMETHEUS_TEXTFILE_DIR=/
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"must not be '/'"* ]]
+    [ ! -e "$ROOTDIR/etc/systemd/system/patch-gremlin-prometheus.service" ]
+
+    default_install ENABLE_PROMETHEUS=true PROMETHEUS_TEXTFILE_DIR=///
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"must not be '/'"* ]]
+
+    default_install ENABLE_EVENTS=true EVENTS_FILE=/events.jsonl
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"must not be '/'"* ]]
+    [ ! -e "$ROOTDIR/etc/systemd/system/update-notifier.service" ]
+
+    default_install ENABLE_PROMETHEUS=true \
+        PROMETHEUS_TEXTFILE_DIR=/var/lib/./node_exporter/textfile_collector
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"path segments"* ]]
+
+    default_install ENABLE_PROMETHEUS=true \
+        PROMETHEUS_TEXTFILE_DIR=/var/lib/node_exporter/.
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"path segments"* ]]
+
+    default_install ENABLE_EVENTS=true \
+        EVENTS_FILE=/var/log/./patch-gremlin/events.jsonl
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"path segments"* ]]
+}
+
+@test "setup: refuses non-sticky group-writable ancestors while allowing sticky or stock /var/log" {
+    mkdir -p "$ROOTDIR/opt/untrusted"
+    if [[ $EUID -eq 0 ]]; then
+        chgrp 65534 "$ROOTDIR/opt/untrusted"
+    fi
+    chmod 775 "$ROOTDIR/opt/untrusted"
+    default_install ENABLE_EVENTS=true EVENTS_FILE=/opt/untrusted/patch-gremlin/events.jsonl
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"unsafe permissions"* ]]
+
+    # Sticky bit protects child entries in a group-writable ancestor.
+    chmod 1775 "$ROOTDIR/opt/untrusted"
+    default_install ENABLE_EVENTS=true EVENTS_FILE=/opt/untrusted/patch-gremlin/events.jsonl
+    [ "$status" -eq 0 ]
+
+    if [[ $EUID -eq 0 ]]; then
+        # Root-owned gid 0 group-writable ancestor is permitted.
+        mkdir -p "$ROOTDIR/opt/rootgrp"
+        chgrp 0 "$ROOTDIR/opt/rootgrp"
+        chmod 775 "$ROOTDIR/opt/rootgrp"
+        default_install ENABLE_EVENTS=true EVENTS_FILE=/opt/rootgrp/patch-gremlin/events.jsonl
+        [ "$status" -eq 0 ]
+
+        # Ubuntu stock root:adm (or root:syslog) /var/log is permitted as ancestor.
+        if getent group adm >/dev/null 2>&1; then
+            mkdir -p "$ROOTDIR/var/log"
+            chgrp adm "$ROOTDIR/var/log"
+            chmod 775 "$ROOTDIR/var/log"
+            default_install ENABLE_EVENTS=true EVENTS_FILE=/var/log/patch-gremlin/events.jsonl
+            [ "$status" -eq 0 ]
+        fi
+
+        # Non-stock group on /var/log is still refused.
+        mkdir -p "$ROOTDIR/var/log"
+        chgrp 65534 "$ROOTDIR/var/log"
+        chmod 775 "$ROOTDIR/var/log"
+        default_install ENABLE_EVENTS=true EVENTS_FILE=/var/log/patch-gremlin/events.jsonl
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"unsafe permissions"* ]]
+    fi
+}
+
+@test "setup: requires python3 when ENABLE_EVENTS=true" {
+    nopy_bin="$SANDBOX/nopy-bin"
+    mkdir -p "$nopy_bin"
+    for d in /usr/bin /bin; do
+        [[ -d "$d" ]] || continue
+        for tool in "$d"/*; do
+            [[ -x "$tool" ]] || continue
+            name="${tool##*/}"
+            [[ "$name" == python3* ]] && continue
+            [[ -e "$nopy_bin/$name" || -L "$nopy_bin/$name" ]] || ln -s "$tool" "$nopy_bin/$name"
+        done
+    done
+    run env PATH="$HELPERS:$nopy_bin" \
+        PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_NON_INTERACTIVE=true \
+        PATCH_GREMLIN_OS_TYPE=debian \
+        UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc \
+        ENABLE_EVENTS=true EVENTS_FILE=/var/log/patch-gremlin/events.jsonl \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --non-interactive
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"python3"* ]]
+    [ ! -e "$ROOTDIR/etc/systemd/system/update-notifier.service" ]
+
+    run env PATH="$HELPERS:$nopy_bin" \
+        PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_NON_INTERACTIVE=true \
+        PATCH_GREMLIN_OS_TYPE=debian \
+        UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc \
+        ENABLE_PROMETHEUS=true PROMETHEUS_TEXTFILE_DIR=/var/lib/node_exporter/textfile_collector \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --non-interactive
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"python3"* ]]
+    [ ! -e "$ROOTDIR/etc/systemd/system/patch-gremlin-prometheus.service" ]
 }
 
 @test "setup: rejects insecure health-check URL and incomplete Pushover credentials" {

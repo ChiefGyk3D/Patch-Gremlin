@@ -115,3 +115,98 @@ setup() { setup_sandbox; load_notifier; }
     ! grep -qF SECRET "$EVENTS_FILE" "$EVENTS_FILE.1"
     [ "$(wc -l < "$EVENTS_FILE")" -eq 1 ]
 }
+
+@test "load_secrets reads PATCH_GREMLIN_EVENTS_FILE and PATCH_GREMLIN_EVENTS_MAX_BYTES from env file" {
+    envfile="$SANDBOX/env"
+    cat > "$envfile" <<EOF
+SECRET_MODE=local
+PATCH_GREMLIN_EVENTS_FILE=$SANDBOX/events/from-env.jsonl
+PATCH_GREMLIN_EVENTS_MAX_BYTES=4096
+EOF
+    chmod 600 "$envfile"
+    ENV_FILE="$envfile"
+    SECRETS_FILE="$SANDBOX/missing-secrets"
+    CONFIG_FILE="$SANDBOX/missing-config"
+    unset PATCH_GREMLIN_EVENTS_FILE PATCH_GREMLIN_EVENTS_MAX_BYTES
+    EVENTS_FILE=""
+    EVENTS_MAX_BYTES=1048576
+    load_secrets
+    [ "$EVENTS_FILE" = "$SANDBOX/events/from-env.jsonl" ]
+    [ "$EVENTS_MAX_BYTES" = "4096" ]
+}
+
+@test "load_secrets rejects invalid or oversized event settings in env file" {
+    envfile="$SANDBOX/env-bad"
+    cat > "$envfile" <<'EOF'
+SECRET_MODE=local
+PATCH_GREMLIN_EVENTS_FILE=relative/events.jsonl
+PATCH_GREMLIN_EVENTS_MAX_BYTES=18446744073709551616
+EOF
+    chmod 600 "$envfile"
+    ENV_FILE="$envfile"
+    SECRETS_FILE="$SANDBOX/missing-secrets"
+    CONFIG_FILE="$SANDBOX/missing-config"
+    unset PATCH_GREMLIN_EVENTS_FILE PATCH_GREMLIN_EVENTS_MAX_BYTES
+    EVENTS_FILE=""
+    EVENTS_MAX_BYTES=1048576
+    load_secrets
+    [ -z "$EVENTS_FILE" ]
+    [ "$EVENTS_MAX_BYTES" = "1048576" ]
+}
+
+@test "write_event refuses symlinked target, unsafe parent mode, and oversized EVENTS_MAX_BYTES wraparound" {
+    LAST_RUN_UTC=2026-11-24T00:00:00.000Z HOST_NAME=host UPDATE_STATUS=updated
+    UPGRADED_COUNT=1 PENDING_SECURITY=0 HELD_BACK_COUNT=0 REBOOT_REQUIRED=0 RUN_DURATION=1 RUN_ID=rid
+    DRY_RUN=false
+
+    # Symlinked events target must never be overwritten.
+    safe_dir="$SANDBOX/safe-events"; mkdir -p "$safe_dir"; chmod 750 "$safe_dir"
+    victim="$SANDBOX/victim"; printf 'untouched\n' > "$victim"
+    ln -s "$victim" "$safe_dir/events.jsonl"
+    EVENTS_FILE="$safe_dir/events.jsonl" EVENTS_MAX_BYTES=1048576 write_event
+    [ "$(cat "$victim")" = "untouched" ]
+
+    # World-writable events directory must be refused.
+    unsafe_dir="$SANDBOX/unsafe-events"; mkdir -p "$unsafe_dir"; chmod 777 "$unsafe_dir"
+    EVENTS_FILE="$unsafe_dir/events.jsonl" EVENTS_MAX_BYTES=1048576 write_event
+    [ ! -e "$unsafe_dir/events.jsonl" ]
+
+    # Symlinked ancestor directory must be refused even when leaf directory is valid.
+    real_parent="$SANDBOX/real-anc/leaf"; mkdir -p "$real_parent"; chmod 750 "$real_parent"
+    ln -s "$SANDBOX/real-anc" "$SANDBOX/sym-anc"
+    EVENTS_FILE="$SANDBOX/sym-anc/leaf/events.jsonl" EVENTS_MAX_BYTES=1048576 write_event
+    [ ! -e "$real_parent/events.jsonl" ]
+
+    # Symlinked ancestor with a missing leaf directory must NOT create the leaf in the target.
+    EVENTS_FILE="$SANDBOX/sym-anc/missing-leaf/events.jsonl" EVENTS_MAX_BYTES=1048576 write_event
+    [ ! -e "$SANDBOX/real-anc/missing-leaf" ]
+
+    # Non-sticky group-writable ancestor must be refused; sticky group-writable is permitted.
+    grp_anc="$SANDBOX/grp-anc"
+    mkdir -p "$grp_anc/leaf"
+    chmod 750 "$grp_anc/leaf"
+    if [[ $EUID -eq 0 ]]; then
+        chgrp 65534 "$grp_anc"
+    fi
+    chmod 775 "$grp_anc"
+    EVENTS_FILE="$grp_anc/leaf/events.jsonl" EVENTS_MAX_BYTES=1048576 write_event
+    [ ! -e "$grp_anc/leaf/events.jsonl" ]
+    chmod 1775 "$grp_anc"
+    EVENTS_FILE="$grp_anc/leaf/events.jsonl" EVENTS_MAX_BYTES=1048576 write_event
+    [ -f "$grp_anc/leaf/events.jsonl" ]
+
+    # Missing leaf directory under a valid ancestor is created safely with mode 750.
+    EVENTS_FILE="$SANDBOX/created-parent/created-leaf/events.jsonl" EVENTS_MAX_BYTES=1048576 write_event
+    [ -d "$SANDBOX/created-parent/created-leaf" ]
+    [ "$(stat -c '%a' "$SANDBOX/created-parent/created-leaf")" = "750" ]
+    [ -f "$SANDBOX/created-parent/created-leaf/events.jsonl" ]
+    [ "$(stat -c '%a' "$SANDBOX/created-parent/created-leaf/events.jsonl")" = "600" ]
+
+    # Oversized EVENTS_MAX_BYTES (2^64) must fall back to default 1048576, not wrap to 0.
+    cap_dir="$SANDBOX/cap-events"; mkdir -p "$cap_dir"; chmod 750 "$cap_dir"
+    EVENTS_FILE="$cap_dir/events.jsonl" EVENTS_MAX_BYTES=18446744073709551616 write_event
+    EVENTS_FILE="$cap_dir/events.jsonl" EVENTS_MAX_BYTES=18446744073709551616 write_event
+    [ -f "$cap_dir/events.jsonl" ]
+    [ ! -e "$cap_dir/events.jsonl.1" ]
+    [ "$(wc -l < "$cap_dir/events.jsonl")" -eq 2 ]
+}
