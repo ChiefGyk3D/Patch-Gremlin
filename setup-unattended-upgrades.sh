@@ -692,9 +692,13 @@ EOF
 # ---------------------------------------------------------------------------
 install_debian_updates() {
     if [[ "$SKIP_PACKAGE_INSTALL" != "true" ]]; then
-        say "${YELLOW}Installing unattended-upgrades...${NC}"
+        local -a apt_pkgs=(unattended-upgrades apt-listchanges)
+        if [[ "${ENABLE_EVENTS:-false}" == true || "${ENABLE_PROMETHEUS:-false}" == true ]]; then
+            apt_pkgs+=(python3)
+        fi
+        say "${YELLOW}Installing ${apt_pkgs[*]}...${NC}"
         apt-get update
-        apt-get install -y unattended-upgrades apt-listchanges
+        apt-get install -y "${apt_pkgs[@]}"
     fi
 
     if [[ "$PROFILE" == "proxmox" ]]; then
@@ -788,8 +792,12 @@ install_rhel_updates() {
     local pkg
     pkg="$(automatic_package_name)"
     if [[ "$SKIP_PACKAGE_INSTALL" != "true" ]]; then
-        say "${YELLOW}Installing ${pkg}...${NC}"
-        "$PACKAGE_MANAGER" install -y "$pkg"
+        local -a rhel_pkgs=("$pkg")
+        if [[ "${ENABLE_EVENTS:-false}" == true || "${ENABLE_PROMETHEUS:-false}" == true ]]; then
+            rhel_pkgs+=(python3)
+        fi
+        say "${YELLOW}Installing ${rhel_pkgs[*]}...${NC}"
+        "$PACKAGE_MANAGER" install -y "${rhel_pkgs[@]}"
     fi
     # Resolve units only now: with the package installed, the systemctl probe
     # inside resolve_automatic_units can see which unit genuinely exists
@@ -977,8 +985,230 @@ install_scripts() {
         install -m 755 "$SCRIPT_DIR/scripts/patch-gremlin-precheck.sh" "$(p /usr/local/libexec/patch-gremlin-precheck)"
         ok "Installed /usr/local/libexec/patch-gremlin-precheck"
     fi
+    if [[ "${ENABLE_PROMETHEUS:-false}" == true ]]; then
+        require_python3 "ENABLE_PROMETHEUS=true"
+        ensure_managed_dir "${PROMETHEUS_TEXTFILE_DIR:-/var/lib/node_exporter/textfile_collector}" 0755 "PROMETHEUS_TEXTFILE_DIR"
+    fi
+    if [[ "${ENABLE_EVENTS:-false}" == true ]]; then
+        require_python3 "ENABLE_EVENTS=true"
+        ensure_events_dir "${EVENTS_FILE:-/var/log/patch-gremlin/events.jsonl}"
+    fi
     mkdir -p "$(p /var/lib/patch-gremlin)"
     ensure_cli_home
+}
+
+require_python3() {
+    local feature="${1:-managed directory creation}"
+    command -v python3 >/dev/null 2>&1 || die "$feature requires python3 for safe no-follow directory operations"
+}
+
+# Validate and pre-create a root-managed directory referenced by systemd
+# ReadWritePaths= so the service never fails with 226/NAMESPACE. Refuses any
+# symlink component, non-directory target, untrusted owner, or group/world-
+# writable/sticky permissions on an existing directory under PG_ROOT (or /).
+validate_managed_dir() {
+    local raw_path="$1" label="$2" target cur logical comp owner gid group_name mode
+    local -a parts=()
+    [[ "$raw_path" == /* ]] || die "$label must be an absolute path (got '$raw_path')"
+    reject_control_chars "$label" "$raw_path"
+    [[ ! "$raw_path" =~ [[:space:]] ]] || die "$label must not contain whitespace"
+    [[ ! "$raw_path" =~ (^|/)\.\.?(/|$) ]] || die "$label must not contain '.' or '..' path segments"
+    if [[ "$raw_path" =~ ^/+$ ]]; then
+        die "$label must not be '/'"
+    fi
+    [[ "$raw_path" != *//* ]] || die "$label must not contain empty path segments"
+    target="$(p "$raw_path")"
+    cur="${PG_ROOT:-}"
+    logical=""
+    IFS='/' read -ra parts <<<"${raw_path#/}"
+    for comp in "${parts[@]}"; do
+        [[ -n "$comp" ]] || continue
+        cur="${cur}/${comp}"
+        logical="${logical}/${comp}"
+        if [[ -L "$cur" ]]; then
+            die "$cur is a symlink; refusing to use it for $label"
+        fi
+        if [[ -e "$cur" && ! -d "$cur" ]]; then
+            die "$cur exists and is not a directory; refusing to use it for $label"
+        fi
+        if [[ -d "$cur" ]]; then
+            owner="$(stat -c '%u' -- "$cur" 2>/dev/null)" || die "Cannot inspect owner of $cur"
+            gid="$(stat -c '%g' -- "$cur" 2>/dev/null)" || die "Cannot inspect group of $cur"
+            mode="$(stat -c '%a' -- "$cur" 2>/dev/null)" || die "Cannot inspect mode of $cur"
+            if [[ $EUID -eq 0 ]]; then
+                [[ "$owner" == "0" ]] || die "$cur must be owned by root for $label"
+            elif [[ "$owner" != "0" && "$owner" != "$EUID" ]]; then
+                die "$cur has an unexpected owner for $label"
+            fi
+            if (((8#$mode & 8#0002) != 0 && (8#$mode & 8#1000) == 0)); then
+                die "$cur has unsafe permissions ($mode); refusing to use it for $label"
+            fi
+            if (((8#$mode & 8#0020) != 0 && (8#$mode & 8#1000) == 0)); then
+                if [[ "$owner" == "0" && "$gid" == "0" ]]; then
+                    :
+                elif [[ "$owner" == "0" && "$logical" == "/var/log" ]]; then
+                    group_name="$(stat -c '%G' -- "$cur" 2>/dev/null || true)"
+                    if [[ "$group_name" != "syslog" && "$group_name" != "adm" ]]; then
+                        die "$cur has unsafe permissions ($mode); refusing to use it for $label"
+                    fi
+                else
+                    die "$cur has unsafe permissions ($mode); refusing to use it for $label"
+                fi
+            fi
+        fi
+    done
+    if [[ -L "$target" ]]; then
+        die "$target is a symlink; refusing to use it for $label"
+    fi
+    if [[ -e "$target" && ! -d "$target" ]]; then
+        die "$target exists and is not a directory; refusing to use it for $label"
+    fi
+    if [[ -d "$target" ]]; then
+        owner="$(stat -c '%u' -- "$target" 2>/dev/null)" || die "Cannot inspect owner of $target"
+        mode="$(stat -c '%a' -- "$target" 2>/dev/null)" || die "Cannot inspect mode of $target"
+        if [[ $EUID -eq 0 ]]; then
+            [[ "$owner" == "0" ]] || die "$target must be owned by root for $label"
+        elif [[ "$owner" != "0" && "$owner" != "$EUID" ]]; then
+            die "$target has an unexpected owner for $label"
+        fi
+        if (((8#$mode & 8#1022) != 0)); then
+            die "$target has unsafe permissions ($mode); refusing to use it for $label"
+        fi
+    fi
+}
+
+ensure_managed_dir() {
+    local raw_path="$1" mode="$2" label="$3"
+    validate_managed_dir "$raw_path" "$label"
+    require_python3 "$label"
+    python3 -I -c '
+import grp
+import os
+import stat
+import sys
+
+pg_root, raw_path, mode_s, label = sys.argv[1:5]
+target_mode = int(mode_s, 8)
+expected_uid = 0 if os.geteuid() == 0 else os.geteuid()
+parts = [p for p in raw_path.split("/") if p]
+if not raw_path.startswith("/") or not parts or ".." in parts or "." in parts:
+    sys.stderr.write(f"Invalid path for {label}\n")
+    sys.exit(1)
+
+def ancestor_group_allowed(logical_path, st):
+    if st.st_uid == 0 and st.st_gid == 0:
+        return True
+    if st.st_uid == 0 and logical_path == "/var/log":
+        try:
+            return grp.getgrgid(st.st_gid).gr_name in ("syslog", "adm")
+        except KeyError:
+            return False
+    return False
+
+dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+dir_fd = -1
+try:
+    base_dir = pg_root if pg_root else "/"
+    dir_fd = os.open(base_dir, dir_flags)
+    root_st = os.fstat(dir_fd)
+    if not stat.S_ISDIR(root_st.st_mode):
+        sys.stderr.write(f"Base directory check failed for {label}\n")
+        sys.exit(1)
+    if not pg_root and root_st.st_uid != 0:
+        sys.stderr.write(f"Root directory check failed for {label}\n")
+        sys.exit(1)
+
+    logical = ""
+    allowed_uids = (0,) if expected_uid == 0 else (0, expected_uid)
+    for idx, comp in enumerate(parts):
+        logical += "/" + comp
+        is_leaf = idx == len(parts) - 1
+        try:
+            next_fd = os.open(comp, dir_flags, dir_fd=dir_fd)
+        except FileNotFoundError:
+            create_mode = target_mode if is_leaf else 0o755
+            created = False
+            try:
+                os.mkdir(comp, create_mode, dir_fd=dir_fd)
+                created = True
+            except FileExistsError:
+                pass
+            next_fd = os.open(comp, dir_flags, dir_fd=dir_fd)
+            if created:
+                if expected_uid == 0:
+                    os.fchown(next_fd, 0, 0)
+                os.fchmod(next_fd, create_mode)
+        os.close(dir_fd)
+        dir_fd = next_fd
+        st = os.fstat(dir_fd)
+        if not stat.S_ISDIR(st.st_mode):
+            sys.stderr.write(f"{logical} is not a directory for {label}\n")
+            sys.exit(1)
+        if st.st_uid not in allowed_uids:
+            sys.stderr.write(f"{logical} has an unexpected owner for {label}\n")
+            sys.exit(1)
+        if is_leaf:
+            if (st.st_mode & 0o1022) != 0:
+                sys.stderr.write(f"{logical} has unsafe permissions for {label}\n")
+                sys.exit(1)
+        else:
+            if (st.st_mode & 0o002) != 0 and (st.st_mode & 0o1000) == 0:
+                sys.stderr.write(f"{logical} has unsafe permissions for {label}\n")
+                sys.exit(1)
+            if (st.st_mode & 0o020) != 0 and (st.st_mode & 0o1000) == 0:
+                if not ancestor_group_allowed(logical, st):
+                    sys.stderr.write(f"{logical} has unsafe permissions for {label}\n")
+                    sys.exit(1)
+except OSError as exc:
+    sys.stderr.write(f"Failed to prepare {label}: {exc}\n")
+    sys.exit(1)
+finally:
+    if dir_fd >= 0:
+        os.close(dir_fd)
+' "${PG_ROOT:-}" "$raw_path" "$mode" "$label" || die "Failed to safely create $label ($raw_path)"
+}
+
+validate_events_path() {
+    local raw_file="$1" parent target owner mode
+    [[ "$raw_file" == /* ]] || die "EVENTS_FILE must be an absolute path (got '$raw_file')"
+    reject_control_chars "EVENTS_FILE" "$raw_file"
+    [[ ! "$raw_file" =~ [[:space:]] ]] || die "EVENTS_FILE must not contain whitespace"
+    [[ ! "$raw_file" =~ (^|/)\.\.?(/|$) ]] || die "EVENTS_FILE must not contain '.' or '..' path segments"
+    [[ "$raw_file" != "/" && "${raw_file: -1}" != "/" ]] || die "EVENTS_FILE must be a file path, not a directory"
+    [[ "$raw_file" != *//* ]] || die "EVENTS_FILE must not contain empty path segments"
+    parent="$(dirname "$raw_file")"
+    validate_managed_dir "$parent" "EVENTS_FILE parent directory"
+    target="$(p "$raw_file")"
+    if [[ -L "$target" ]]; then
+        die "$target is a symlink; refusing to use it as EVENTS_FILE"
+    fi
+    if [[ -e "$target" ]]; then
+        [[ -f "$target" ]] || die "$target exists and is not a regular file; refusing to use it as EVENTS_FILE"
+        owner="$(stat -c '%u' -- "$target" 2>/dev/null)" || die "Cannot inspect owner of $target"
+        mode="$(stat -c '%a' -- "$target" 2>/dev/null)" || die "Cannot inspect mode of $target"
+        if [[ $EUID -eq 0 ]]; then
+            [[ "$owner" == "0" ]] || die "$target must be owned by root for EVENTS_FILE"
+        elif [[ "$owner" != "0" && "$owner" != "$EUID" ]]; then
+            die "$target has an unexpected owner for EVENTS_FILE"
+        fi
+        if (((8#$mode & 8#022) != 0)); then
+            die "$target has unsafe permissions ($mode); refusing to use it as EVENTS_FILE"
+        fi
+    fi
+}
+
+ensure_events_dir() {
+    local raw_file="$1" parent
+    validate_events_path "$raw_file"
+    parent="$(dirname "$raw_file")"
+    ensure_managed_dir "$parent" 0750 "EVENTS_FILE parent directory"
+}
+
+valid_events_max_bytes() {
+    local val="$1"
+    [[ "$val" =~ ^[1-9][0-9]*$ ]] || return 1
+    ((${#val} <= 10)) || return 1
+    ((val <= 1073741824)) || return 1
 }
 
 # Dedicated home for the Doppler CLI (it writes config and cache under HOME).
@@ -1270,7 +1500,22 @@ gather_settings() {
     [[ "$ENABLE_HEARTBEAT" =~ ^(true|false)$ ]] || die "ENABLE_HEARTBEAT must be true or false"
     [[ "$ENABLE_PROMETHEUS" =~ ^(true|false)$ ]] || die "ENABLE_PROMETHEUS must be true or false"
     [[ "$ENABLE_EVENTS" =~ ^(true|false)$ ]] || die "ENABLE_EVENTS must be true or false"
-    [[ "$EVENTS_MAX_BYTES" =~ ^[1-9][0-9]*$ ]] || die "EVENTS_MAX_BYTES must be a positive integer"
+    valid_events_max_bytes "$EVENTS_MAX_BYTES" || die "EVENTS_MAX_BYTES must be an integer between 1 and 1073741824"
+    if [[ "$ENABLE_PROMETHEUS" == true ]]; then
+        if [[ "$PROMETHEUS_TEXTFILE_DIR" != "/" && ! "$PROMETHEUS_TEXTFILE_DIR" =~ ^/+$ ]]; then
+            PROMETHEUS_TEXTFILE_DIR="${PROMETHEUS_TEXTFILE_DIR%/}"
+        fi
+        validate_managed_dir "$PROMETHEUS_TEXTFILE_DIR" "PROMETHEUS_TEXTFILE_DIR"
+        if [[ "$SKIP_PACKAGE_INSTALL" == "true" ]]; then
+            require_python3 "ENABLE_PROMETHEUS=true"
+        fi
+    fi
+    if [[ "$ENABLE_EVENTS" == true ]]; then
+        validate_events_path "$EVENTS_FILE"
+        if [[ "$SKIP_PACKAGE_INSTALL" == "true" ]]; then
+            require_python3 "ENABLE_EVENTS=true"
+        fi
+    fi
 
     if [[ -z "$SECRET_MODE" ]]; then
         say "\n${YELLOW}Secret storage:${NC}\n  1) Doppler\n  2) Local file (/etc/update-notifier/secrets.conf)"

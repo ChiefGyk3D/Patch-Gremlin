@@ -400,6 +400,76 @@ MATRIX_ROOM_ID="!room:example.org"'
     [ ! -e "$STUB_CAPTURE_DIR/payload-1" ]
 }
 
+@test "NOTIFY_ON=changes with no-updates still closes healthcheck ping and writes SIEM event" {
+    events_path="$SANDBOX/events/events.jsonl"
+    write_secrets '
+DISCORD_WEBHOOK="https://discord.com/api/webhooks/1/abc"
+HEALTHCHECK_PING_URL="https://hc-ping.example.invalid/11111111-1111-1111-1111-111111111111"'
+    run_notifier PATCH_GREMLIN_LOG_FILE="$FIXTURES/uu-no-updates.log" \
+                 PATCH_GREMLIN_OS_TYPE=debian \
+                 PATCH_GREMLIN_NOTIFY_ON=changes \
+                 PATCH_GREMLIN_EVENTS_FILE="$events_path" \
+                 PATCH_GREMLIN_RUN_ID="run-quiet-42"
+    [ "$status" -eq 0 ]
+    # Chat backend stayed silent
+    refute grep -rqF 'discord.com' "$STUB_CAPTURE_DIR"
+    # Healthchecks.io received both /start and closing success ping with matching rid
+    [ "$(find "$STUB_CAPTURE_DIR" -name 'call-*' | wc -l)" -eq 2 ]
+    grep -Fxq 'URL=https://hc-ping.example.invalid/11111111-1111-1111-1111-111111111111/start?rid=run-quiet-42' \
+        "$STUB_CAPTURE_DIR/call-1"
+    grep -Fxq 'URL=https://hc-ping.example.invalid/11111111-1111-1111-1111-111111111111?rid=run-quiet-42' \
+        "$STUB_CAPTURE_DIR/call-2"
+    # SIEM event was written with status=no-updates
+    [ -f "$events_path" ]
+    python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["schema"] == 1
+assert d["status"] == "no-updates"
+assert d["run_id"] == "run-quiet-42"
+' "$events_path"
+}
+
+@test "NOTIFY_ON=changes with no-updates stays side-effect-free in --dry-run" {
+    events_path="$SANDBOX/events/dry-events.jsonl"
+    write_secrets '
+DISCORD_WEBHOOK="https://discord.com/api/webhooks/1/abc"
+HEALTHCHECK_PING_URL="https://hc-ping.example.invalid/11111111-1111-1111-1111-111111111111"'
+    run_notifier PATCH_GREMLIN_LOG_FILE="$FIXTURES/uu-no-updates.log" \
+                 PATCH_GREMLIN_OS_TYPE=debian \
+                 PATCH_GREMLIN_NOTIFY_ON=changes \
+                 PATCH_GREMLIN_EVENTS_FILE="$events_path" \
+                 PATCH_GREMLIN_DRY_RUN=true
+    [ "$status" -eq 0 ]
+    [ -z "$(find "$STUB_CAPTURE_DIR" -name 'call-*' -print -quit)" ]
+    [ ! -e "$events_path" ]
+    [ ! -e "$PATCH_GREMLIN_STATE_DIR/state" ]
+    [[ "$output" == *"DRY_RUN: would send Health-check success ping"* ]]
+}
+
+@test "manual run reads PATCH_GREMLIN_EVENTS_FILE and MAX_BYTES from env file" {
+    events_path="$SANDBOX/manual-events/events.jsonl"
+    envfile="$SANDBOX/manual-env"
+    cat > "$envfile" <<EOF
+SECRET_MODE=local
+PATCH_GREMLIN_EVENTS_FILE=$events_path
+PATCH_GREMLIN_EVENTS_MAX_BYTES=10
+EOF
+    chmod 600 "$envfile"
+    write_secrets 'DISCORD_WEBHOOK="https://discord.com/api/webhooks/1/abc"'
+    run_notifier PATCH_GREMLIN_ENV_FILE="$envfile" \
+                 PATCH_GREMLIN_LOG_FILE="$FIXTURES/uu-upgraded.log" \
+                 PATCH_GREMLIN_OS_TYPE=debian
+    [ "$status" -eq 0 ]
+    [ -f "$events_path" ]
+    # Second manual run rotates at the 10-byte cap loaded from the env file.
+    run_notifier PATCH_GREMLIN_ENV_FILE="$envfile" \
+                 PATCH_GREMLIN_LOG_FILE="$FIXTURES/uu-upgraded.log" \
+                 PATCH_GREMLIN_OS_TYPE=debian
+    [ "$status" -eq 0 ]
+    [ -f "$events_path.1" ]
+}
+
 @test "NOTIFY_ON=changes still reports when packages were upgraded" {
     write_secrets 'DISCORD_WEBHOOK="https://discord.com/api/webhooks/1/abc"'
     run_notifier PATCH_GREMLIN_LOG_FILE="$FIXTURES/uu-upgraded.log" \
