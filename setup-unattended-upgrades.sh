@@ -25,6 +25,7 @@ SKIP_PACKAGE_INSTALL="${PATCH_GREMLIN_SKIP_PACKAGE_INSTALL:-false}"
 
 NON_INTERACTIVE="${PATCH_GREMLIN_NON_INTERACTIVE:-false}"
 PROFILE="default"
+PROFILE_EXPLICIT=false
 STAGGER_MINUTES=""
 STAGGER_INDEX=""
 
@@ -126,7 +127,13 @@ Local-mode secrets (used with SECRET_MODE=local):
   LOCAL_MATRIX_PASSWORD, LOCAL_MATRIX_ACCESS_TOKEN, LOCAL_MATRIX_ROOM_ID,
   LOCAL_NTFY_URL, LOCAL_NTFY_TOPIC, LOCAL_NTFY_TOKEN,
   LOCAL_GOTIFY_URL, LOCAL_GOTIFY_TOKEN, LOCAL_WEBHOOK_URL
-  LOCAL_HEALTHCHECK_PING_URL, LOCAL_PUSHOVER_TOKEN, LOCAL_PUSHOVER_USER
+  LOCAL_HEALTHCHECK_PING_URL, LOCAL_PUSHOVER_TOKEN, LOCAL_PUSHOVER_USER,
+  LOCAL_PUSHOVER_USER_KEY (alias), LOCAL_PUSHOVER_DEVICE,
+  PUSHOVER_MODE=error-only|summary, PUSHOVER_QUIET_ON_NO_CHANGE=true|false
+
+Proxmox VE hosts are auto-detected via /usr/bin/pveversion or dpkg-query and
+automatically use --profile proxmox unless --profile default is explicitly
+allowed with PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true.
 
 Example (fully unattended):
   sudo -E env UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=03:30 \\
@@ -207,7 +214,7 @@ scheduled_update_time() {
 # executed as root. This parses KEY=VALUE against an allowlist and never
 # evaluates the file.
 # ---------------------------------------------------------------------------
-CONFIG_ALLOWLIST='^(DOPPLER_(DISCORD|TEAMS|SLACK|MATRIX|MATRIX_HOMESERVER|MATRIX_USERNAME|MATRIX_PASSWORD|MATRIX_ROOM_ID|MATRIX_TOKEN|NTFY_URL|NTFY_TOPIC|NTFY_TOKEN|GOTIFY_URL|GOTIFY_TOKEN|WEBHOOK|HEALTHCHECK|PUSHOVER_TOKEN|PUSHOVER_USER)_SECRET|ENABLE_PROMETHEUS|PROMETHEUS_TEXTFILE_DIR|ENABLE_EVENTS|EVENTS_FILE|EVENTS_MAX_BYTES)$'
+CONFIG_ALLOWLIST='^(DOPPLER_(DISCORD|TEAMS|SLACK|MATRIX|MATRIX_HOMESERVER|MATRIX_USERNAME|MATRIX_PASSWORD|MATRIX_ROOM_ID|MATRIX_TOKEN|NTFY_URL|NTFY_TOPIC|NTFY_TOKEN|GOTIFY_URL|GOTIFY_TOKEN|WEBHOOK|HEALTHCHECK|PUSHOVER_TOKEN|PUSHOVER_USER|PUSHOVER_DEVICE)_SECRET|ENABLE_PROMETHEUS|PROMETHEUS_TEXTFILE_DIR|ENABLE_EVENTS|EVENTS_FILE|EVENTS_MAX_BYTES|PUSHOVER_MODE|PUSHOVER_QUIET_ON_NO_CHANGE|PUSHOVER_DEVICE)$'
 
 load_config_file() {
     local config_file="$1" line key value skipped=0 loaded=0
@@ -292,6 +299,88 @@ detect_os() {
             PACKAGE_MANAGER="dnf"
         fi
     fi
+}
+
+PROXMOX_DETECTED="no"
+PROXMOX_PROBE_ERR=""
+
+run_dpkg_query_probe() {
+    local bin="$1" out_file err_file dq_out_raw dq_err_raw dq_out dq_rc=0
+    out_file="$(mktemp)"
+    err_file="$(mktemp)"
+    set +e
+    # shellcheck disable=SC2016 # ${Status} is dpkg-query's format token, kept literal
+    LC_ALL=C "$bin" -W -f='${Status}\n' pve-manager >"$out_file" 2>"$err_file"
+    dq_rc=$?
+    set -e
+    # Append a sentinel byte so command substitution preserves every trailing newline.
+    dq_out_raw="$(
+        cat "$out_file"
+        printf 'x'
+    )"
+    dq_err_raw="$(
+        cat "$err_file"
+        printf 'x'
+    )"
+    rm -f -- "$out_file" "$err_file"
+
+    if ((dq_rc == 0)); then
+        dq_out="${dq_out_raw%x}"
+        if [[ "$dq_out" == *$'\n' ]]; then
+            dq_out="${dq_out%$'\n'}"
+        fi
+        if [[ "$dq_out" != *$'\n'* && "$dq_out" =~ ^(install|hold)[[:space:]]+(ok|reinstreq)[[:space:]]+(installed|unpacked|half-configured|half-installed|triggers-awaited|triggers-pending)$ ]]; then
+            PROXMOX_DETECTED="yes"
+        elif [[ "$dq_out" != *$'\n'* && "$dq_out" =~ ^(deinstall|purge|unknown)[[:space:]]+ok[[:space:]]+(not-installed|config-files)$ ]]; then
+            PROXMOX_DETECTED="no"
+        else
+            PROXMOX_DETECTED="indeterminate"
+            PROXMOX_PROBE_ERR="unexpected dpkg-query status output"
+        fi
+    elif ((dq_rc == 1)) && [[ "$dq_out_raw" == "x" && "$dq_err_raw" == $'dpkg-query: no packages found matching pve-manager\nx' ]]; then
+        PROXMOX_DETECTED="no"
+    else
+        PROXMOX_DETECTED="indeterminate"
+        PROXMOX_PROBE_ERR="dpkg-query exited ${dq_rc}"
+    fi
+}
+
+detect_proxmox_host() {
+    PROXMOX_DETECTED="no"
+    PROXMOX_PROBE_ERR=""
+    if [[ -n "${PATCH_GREMLIN_PVE_VERSION_BIN+x}" ]]; then
+        if [[ -n "$PATCH_GREMLIN_PVE_VERSION_BIN" && -f "$PATCH_GREMLIN_PVE_VERSION_BIN" && -x "$PATCH_GREMLIN_PVE_VERSION_BIN" ]]; then
+            PROXMOX_DETECTED="yes"
+        else
+            PROXMOX_DETECTED="indeterminate"
+            PROXMOX_PROBE_ERR="PATCH_GREMLIN_PVE_VERSION_BIN is empty or not executable"
+        fi
+        return 0
+    fi
+    if [[ -n "$PG_ROOT" ]]; then
+        if [[ -f "$(p /usr/bin/pveversion)" && -x "$(p /usr/bin/pveversion)" ]]; then
+            PROXMOX_DETECTED="yes"
+            return 0
+        fi
+        if [[ -n "${PATCH_GREMLIN_DPKG_QUERY_BIN:-}" ]]; then
+            run_dpkg_query_probe "$PATCH_GREMLIN_DPKG_QUERY_BIN"
+        fi
+        return 0
+    fi
+    if [[ -f /usr/bin/pveversion && -x /usr/bin/pveversion ]]; then
+        PROXMOX_DETECTED="yes"
+        return 0
+    fi
+    if [[ "$OS_TYPE" != "debian" ]]; then
+        return 0
+    fi
+    if ! command -v dpkg-query >/dev/null 2>&1; then
+        PROXMOX_DETECTED="indeterminate"
+        PROXMOX_PROBE_ERR="dpkg-query command not found"
+        return 0
+    fi
+    run_dpkg_query_probe dpkg-query
+    return 0
 }
 
 # Fedora 41+ ships the dnf5 plugin. The PACKAGE is dnf5-plugin-automatic -
@@ -407,10 +496,15 @@ verify_proxmox_apt_policy() {
     origins="$(printf '%s\n' "$allowed" | sed -n 's/^Unattended-Upgrade::Origins-Pattern::[^ ]* "\(.*\)";$/\1/p')"
     [[ "$origins" == $'origin=Debian,codename=${distro_codename}-security,label=Debian-Security\norigin=Debian,codename=${distro_codename}-security' ]] ||
         die "effective unattended-upgrades origins are not limited to Debian security"
-    printf '%s\n' "$dump" | grep -Fxq 'Unattended-Upgrade::Automatic-Reboot "false";' ||
+    grep -Fxq 'Unattended-Upgrade::Automatic-Reboot "false";' <<<"$dump" ||
         die "effective unattended-upgrades policy permits automatic reboot"
-    printf '%s\n' "$dump" | grep -Fxq 'APT::Get::AllowUnauthenticated "false";' ||
+    grep -Fxq 'APT::Get::AllowUnauthenticated "false";' <<<"$dump" ||
         die "effective APT policy permits unauthenticated packages"
+    local pattern
+    for pattern in 'pve-*' 'proxmox-*' 'libpve-*' 'corosync*' 'ceph*' 'qemu-*' 'zfs*'; do
+        grep -Fxq "Unattended-Upgrade::Package-Blacklist:: \"${pattern}\";" <<<"$dump" ||
+            die "effective unattended-upgrades Package-Blacklist is missing ${pattern}"
+    done
 }
 
 install_proxmox_controls() {
@@ -425,8 +519,27 @@ EOF
 #!/bin/bash
 set -euo pipefail
 
-pve_root="${PATCH_GREMLIN_PVE_ROOT:-/etc/pve}"
+normalize_path() {
+    local raw="$1" out
+    out="$(realpath -ms -- "$raw" 2>/dev/null || printf '%s' "$raw")"
+    while [[ "$out" == *//* ]]; do
+        out="${out//\/\//\/}"
+    done
+    while [[ "$out" != "/" && "$out" == */ ]]; do
+        out="${out%/}"
+    done
+    printf '%s' "${out:-/}"
+}
+
+pve_root="$(normalize_path "${PATCH_GREMLIN_PVE_ROOT:-/etc/pve}")"
 run_root="${PATCH_GREMLIN_RUN_ROOT:-/run/patch-gremlin}"
+if [[ -n "${PATCH_GREMLIN_COROSYNC_CONF+x}" ]]; then
+    corosync_conf="$PATCH_GREMLIN_COROSYNC_CONF"
+elif [[ "$pve_root" != "/etc/pve" ]]; then
+    corosync_conf=""
+else
+    corosync_conf="/etc/corosync/corosync.conf"
+fi
 lock_parent="$pve_root/priv"
 lock_dir="$lock_parent/patch-gremlin-upgrade.lock"
 marker="$run_root/patch-gremlin-proxmox-lock.marker"
@@ -439,23 +552,37 @@ log_message() {
     command -v logger >/dev/null 2>&1 && logger -t patch-gremlin -- "$*" 2>/dev/null || true
 }
 
+new_invocation_id() {
+    local nonce
+    if [[ -r /proc/sys/kernel/random/uuid ]]; then
+        nonce="$(cat /proc/sys/kernel/random/uuid)"
+    else
+        nonce="$(date +%s).$$.$RANDOM"
+    fi
+    if [[ -n "${INVOCATION_ID:-}" ]]; then
+        printf '%s:%s' "$INVOCATION_ID" "$nonce"
+    else
+        printf 'manual:%s' "$nonce"
+    fi
+}
+
 case "${1:-}" in
     acquire)
         if [[ ! -f "$pve_root/corosync.conf" ]]; then
+            if [[ -n "$corosync_conf" && -f "$corosync_conf" ]]; then
+                log_message "Proxmox cluster config exists at $corosync_conf but $pve_root/corosync.conf is unavailable; refusing unserialized upgrade"
+                exit 1
+            fi
             log_message "Proxmox node is not clustered; continuing without the cluster upgrade lock"
             exit 0
         fi
         if [[ ! -d "$lock_parent" ]]; then
-            log_message "Proxmox cluster lock path is absent; continuing without the cluster upgrade lock"
-            exit 0
+            log_message "Proxmox cluster lock path is absent; refusing unserialized upgrade"
+            exit 1
         fi
         if mkdir "$lock_dir" 2>/dev/null; then
             node="$(hostname)"
-            if [[ -r /proc/sys/kernel/random/uuid ]]; then
-                invocation_id="$(cat /proc/sys/kernel/random/uuid)"
-            else
-                invocation_id="$(date +%s).$$.$RANDOM"
-            fi
+            invocation_id="$(new_invocation_id)"
             owner="$node:$invocation_id"
             printf '%s\n' "$owner" > "$lock_dir/owner"
             date +%s > "$lock_dir/created"
@@ -475,11 +602,7 @@ case "${1:-}" in
             rmdir -- "$lock_dir" 2>/dev/null || true
             if mkdir "$lock_dir" 2>/dev/null; then
                 node="$(hostname)"
-                if [[ -r /proc/sys/kernel/random/uuid ]]; then
-                    invocation_id="$(cat /proc/sys/kernel/random/uuid)"
-                else
-                    invocation_id="$(date +%s).$$.$RANDOM"
-                fi
+                invocation_id="$(new_invocation_id)"
                 owner="$node:$invocation_id"
                 printf '%s\n' "$owner" > "$lock_dir/owner"
                 printf '%s\n' "$now" > "$lock_dir/created"
@@ -493,10 +616,21 @@ case "${1:-}" in
         exit 1
         ;;
     release)
+        force_release=false
+        if [[ "${2:-}" == "--force" ]]; then
+            force_release=true
+        elif [[ -n "${2:-}" ]]; then
+            printf 'usage: %s acquire|release [--force]\n' "$0" >&2
+            exit 2
+        fi
         [[ -f "$lock_dir/owner" ]] || exit 0
         lock_owner="$(cat "$lock_dir/owner")"
         node="$(hostname)"
         [[ -n "$lock_owner" && "$lock_owner" == "$node:"* ]] || exit 0
+        if [[ "$force_release" != "true" ]]; then
+            [[ -n "${INVOCATION_ID:-}" ]] || exit 0
+            [[ "$lock_owner" == "$node:$INVOCATION_ID:"* ]] || exit 0
+        fi
         rm -f -- "$lock_dir/created"
         rm -f -- "$lock_dir/owner"
         rmdir -- "$lock_dir" 2>/dev/null || true
@@ -504,10 +638,58 @@ case "${1:-}" in
         log_message "Released the Proxmox cluster upgrade lock"
         ;;
     *)
-        printf 'usage: %s acquire|release\n' "$0" >&2
+        printf 'usage: %s acquire|release [--force]\n' "$0" >&2
         exit 2
         ;;
 esac
+EOF
+}
+
+write_proxmox_apt_policy() {
+    local existing reboot_time="" verbose=""
+    existing="$(p /etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox)"
+    if [[ -n "${UPDATE_TIME:-}" ]]; then
+        reboot_time="$(time_plus_minutes "$UPDATE_TIME" 60)"
+    elif [[ -f "$existing" && ! -L "$existing" ]]; then
+        reboot_time="$(sed -n 's/^Unattended-Upgrade::Automatic-Reboot-Time "\([0-9][0-9]:[0-9][0-9]\)";$/\1/p' "$existing" | head -n1)"
+    fi
+    validate_time "${reboot_time:-}" || reboot_time="03:00"
+
+    if [[ -n "${VERBOSE_LOGGING:-}" ]]; then
+        verbose="$VERBOSE_LOGGING"
+    elif [[ -f "$existing" && ! -L "$existing" ]]; then
+        verbose="$(sed -n 's/^Unattended-Upgrade::Verbose "\(true\|false\)";$/\1/p' "$existing" | head -n1)"
+    fi
+    [[ "$verbose" =~ ^(true|false)$ ]] || verbose="false"
+
+    write_file /etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox 644 <<EOF
+// Managed by Patch Gremlin v${PATCH_GREMLIN_VERSION}.
+// Proxmox packages are intentionally excluded and remain manually updated.
+#clear Unattended-Upgrade::Allowed-Origins;
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Origins-Pattern {
+        "origin=Debian,codename=\${distro_codename}-security,label=Debian-Security";
+        "origin=Debian,codename=\${distro_codename}-security";
+};
+Unattended-Upgrade::Package-Blacklist {
+        "pve-*";
+        "proxmox-*";
+        "libpve-*";
+        "corosync*";
+        "ceph*";
+        "qemu-*";
+        "zfs*";
+};
+Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::Automatic-Reboot-Time "${reboot_time}";
+Unattended-Upgrade::Automatic-Reboot-WithUsers "false";
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "false";
+Unattended-Upgrade::Remove-Unused-Dependencies "false";
+Unattended-Upgrade::Remove-New-Unused-Dependencies "false";
+APT::Get::AllowUnauthenticated "false";
+Unattended-Upgrade::SyslogEnable "true";
+Unattended-Upgrade::SyslogFacility "daemon";
+Unattended-Upgrade::Verbose "${verbose}";
 EOF
 }
 
@@ -528,26 +710,7 @@ install_debian_updates() {
     if [[ "$PROFILE" == "proxmox" ]]; then
         local reboot_time
         reboot_time="$(time_plus_minutes "$UPDATE_TIME" 60)"
-        write_file /etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox 644 <<EOF
-// Managed by Patch Gremlin v${PATCH_GREMLIN_VERSION}.
-// Proxmox packages are intentionally excluded and remain manually updated.
-#clear Unattended-Upgrade::Allowed-Origins;
-#clear Unattended-Upgrade::Origins-Pattern;
-Unattended-Upgrade::Origins-Pattern {
-        "origin=Debian,codename=\${distro_codename}-security,label=Debian-Security";
-        "origin=Debian,codename=\${distro_codename}-security";
-};
-Unattended-Upgrade::Automatic-Reboot "false";
-Unattended-Upgrade::Automatic-Reboot-Time "${reboot_time}";
-Unattended-Upgrade::Automatic-Reboot-WithUsers "false";
-Unattended-Upgrade::Remove-Unused-Kernel-Packages "false";
-Unattended-Upgrade::Remove-Unused-Dependencies "false";
-Unattended-Upgrade::Remove-New-Unused-Dependencies "false";
-APT::Get::AllowUnauthenticated "false";
-Unattended-Upgrade::SyslogEnable "true";
-Unattended-Upgrade::SyslogFacility "daemon";
-Unattended-Upgrade::Verbose "${VERBOSE_LOGGING}";
-EOF
+        write_proxmox_apt_policy
         install_proxmox_controls
         verify_proxmox_apt_policy
     else
@@ -727,6 +890,9 @@ install_secrets() {
             HEALTHCHECK_PING_URL:LOCAL_HEALTHCHECK_PING_URL
             PUSHOVER_TOKEN:LOCAL_PUSHOVER_TOKEN
             PUSHOVER_USER:LOCAL_PUSHOVER_USER
+            PUSHOVER_MODE:LOCAL_PUSHOVER_MODE
+            PUSHOVER_QUIET_ON_NO_CHANGE:LOCAL_PUSHOVER_QUIET_ON_NO_CHANGE
+            PUSHOVER_DEVICE:LOCAL_PUSHOVER_DEVICE
             PUSHOVER_PRIORITY:LOCAL_PUSHOVER_PRIORITY
             PUSHOVER_RETRY:LOCAL_PUSHOVER_RETRY
             PUSHOVER_EXPIRE:LOCAL_PUSHOVER_EXPIRE
@@ -759,7 +925,9 @@ EOF
             DOPPLER_MATRIX_PASSWORD_SECRET DOPPLER_MATRIX_ROOM_ID_SECRET DOPPLER_MATRIX_TOKEN_SECRET \
             DOPPLER_NTFY_URL_SECRET DOPPLER_NTFY_TOPIC_SECRET DOPPLER_NTFY_TOKEN_SECRET \
             DOPPLER_GOTIFY_URL_SECRET DOPPLER_GOTIFY_TOKEN_SECRET DOPPLER_WEBHOOK_SECRET \
-            DOPPLER_HEALTHCHECK_SECRET DOPPLER_PUSHOVER_TOKEN_SECRET DOPPLER_PUSHOVER_USER_SECRET; do
+            DOPPLER_HEALTHCHECK_SECRET DOPPLER_PUSHOVER_TOKEN_SECRET DOPPLER_PUSHOVER_USER_SECRET \
+            DOPPLER_PUSHOVER_DEVICE_SECRET LOCAL_PUSHOVER_MODE LOCAL_PUSHOVER_QUIET_ON_NO_CHANGE \
+            LOCAL_PUSHOVER_DEVICE LOCAL_PUSHOVER_PRIORITY LOCAL_PUSHOVER_RETRY LOCAL_PUSHOVER_EXPIRE; do
             reject_control_chars "$v" "${!v:-}"
         done
         write_file /etc/update-notifier/env 600 <<EOF
@@ -783,6 +951,13 @@ DOPPLER_WEBHOOK_SECRET=${DOPPLER_WEBHOOK_SECRET}
 DOPPLER_HEALTHCHECK_SECRET=${DOPPLER_HEALTHCHECK_SECRET}
 DOPPLER_PUSHOVER_TOKEN_SECRET=${DOPPLER_PUSHOVER_TOKEN_SECRET}
 DOPPLER_PUSHOVER_USER_SECRET=${DOPPLER_PUSHOVER_USER_SECRET}
+DOPPLER_PUSHOVER_DEVICE_SECRET=${DOPPLER_PUSHOVER_DEVICE_SECRET}
+PUSHOVER_MODE=${LOCAL_PUSHOVER_MODE}
+PUSHOVER_QUIET_ON_NO_CHANGE=${LOCAL_PUSHOVER_QUIET_ON_NO_CHANGE}
+PUSHOVER_DEVICE=${LOCAL_PUSHOVER_DEVICE}
+PUSHOVER_PRIORITY=${LOCAL_PUSHOVER_PRIORITY}
+PUSHOVER_RETRY=${LOCAL_PUSHOVER_RETRY}
+PUSHOVER_EXPIRE=${LOCAL_PUSHOVER_EXPIRE}
 PATCH_GREMLIN_EVENTS_FILE=$([[ "$ENABLE_EVENTS" == true ]] && printf '%s' "$EVENTS_FILE")
 PATCH_GREMLIN_EVENTS_MAX_BYTES=${EVENTS_MAX_BYTES}
 EOF
@@ -805,8 +980,16 @@ install_scripts() {
         install -m 755 "$SCRIPT_DIR/health-check.sh" "$(p /usr/local/bin/patch-gremlin-health-check.sh)"
         ok "Installed /usr/local/bin/patch-gremlin-health-check.sh"
     fi
-    if [[ "${ENABLE_PROMETHEUS:-false}" == true && -f "$SCRIPT_DIR/monitoring/prometheus-textfile.sh" ]]; then
-        install -m 755 "$SCRIPT_DIR/monitoring/prometheus-textfile.sh" "$(p /usr/local/bin/patch-gremlin-prometheus-textfile.sh)"
+    if [[ -f "$SCRIPT_DIR/monitoring/prometheus-textfile.sh" ]]; then
+        if [[ "${ENABLE_PROMETHEUS:-false}" == true || -f "$(p /usr/local/bin/patch-gremlin-prometheus-textfile.sh)" || -f "$(p /etc/systemd/system/patch-gremlin-prometheus.service)" ]]; then
+            install -m 755 "$SCRIPT_DIR/monitoring/prometheus-textfile.sh" "$(p /usr/local/bin/patch-gremlin-prometheus-textfile.sh)"
+            ok "Installed /usr/local/bin/patch-gremlin-prometheus-textfile.sh"
+        fi
+    fi
+    if [[ -f "$SCRIPT_DIR/scripts/patch-gremlin-precheck.sh" ]]; then
+        mkdir -p "$(p /usr/local/libexec)"
+        install -m 755 "$SCRIPT_DIR/scripts/patch-gremlin-precheck.sh" "$(p /usr/local/libexec/patch-gremlin-precheck)"
+        ok "Installed /usr/local/libexec/patch-gremlin-precheck"
     fi
     if [[ "${ENABLE_PROMETHEUS:-false}" == true ]]; then
         require_python3 "ENABLE_PROMETHEUS=true"
@@ -1087,6 +1270,46 @@ refresh_unit_home() {
     mv -f -- "$tmp" "$unit"
 }
 
+install_upgrade_dropin() {
+    # The notifier is triggered by the upgrade unit finishing, NOT by a timer
+    # racing it. Previously both fired at UPDATE_TIME with independent
+    # RandomizedDelaySec=30min, so roughly half the time the notification
+    # described the *previous* run.
+    local upgrade_unit
+    if [[ "$OS_TYPE" == "debian" ]]; then
+        upgrade_unit="apt-daily-upgrade.service"
+    else
+        [[ -n "$AUTOMATIC_UNIT" ]] || resolve_automatic_units
+        upgrade_unit="${AUTOMATIC_UNIT}.service"
+    fi
+
+    if [[ "$PROFILE" == "proxmox" ]]; then
+        write_file "/etc/systemd/system/${upgrade_unit}.d/patch-gremlin.conf" 644 <<EOF
+# Managed by Patch Gremlin. Serialize clustered upgrades, run pre-patch checks, and only list restarts.
+[Service]
+Environment=NEEDRESTART_MODE=l
+ExecCondition=/usr/local/libexec/patch-gremlin-proxmox-lock acquire
+ExecStartPre=/usr/local/libexec/patch-gremlin-precheck
+ExecStopPost=/usr/local/libexec/patch-gremlin-proxmox-lock release
+ExecStartPost=-/usr/bin/systemctl start --no-block update-notifier.service
+EOF
+    elif [[ "$OS_TYPE" == "debian" ]]; then
+        write_file "/etc/systemd/system/${upgrade_unit}.d/patch-gremlin.conf" 644 <<EOF
+# Managed by Patch Gremlin - run pre-patch safety checks and notify once the upgrade run has finished.
+[Service]
+ExecStartPre=/usr/local/libexec/patch-gremlin-precheck
+ExecStartPost=-/usr/bin/systemctl start --no-block update-notifier.service
+EOF
+    else
+        write_file "/etc/systemd/system/${upgrade_unit}.d/patch-gremlin.conf" 644 <<EOF
+# Managed by Patch Gremlin - notify once the upgrade run has finished.
+[Service]
+ExecStartPost=-/usr/bin/systemctl start --no-block update-notifier.service
+EOF
+    fi
+    ok "Hooked notifications onto ${upgrade_unit}"
+}
+
 install_units() {
     write_file /etc/systemd/system/update-notifier.service 644 <<EOF
 [Unit]
@@ -1127,36 +1350,7 @@ ReadWritePaths=/var/lib/patch-gremlin /run$([[ "$ENABLE_EVENTS" == true ]] && pr
 EOF
     ok "Installed update-notifier.service"
     migrate_home_dropin
-
-    # The notifier is triggered by the upgrade unit finishing, NOT by a timer
-    # racing it. Previously both fired at UPDATE_TIME with independent
-    # RandomizedDelaySec=30min, so roughly half the time the notification
-    # described the *previous* run.
-    local upgrade_unit
-    if [[ "$OS_TYPE" == "debian" ]]; then
-        upgrade_unit="apt-daily-upgrade.service"
-    else
-        [[ -n "$AUTOMATIC_UNIT" ]] || resolve_automatic_units
-        upgrade_unit="${AUTOMATIC_UNIT}.service"
-    fi
-
-    if [[ "$PROFILE" == "proxmox" ]]; then
-        write_file "/etc/systemd/system/${upgrade_unit}.d/patch-gremlin.conf" 644 <<EOF
-# Managed by Patch Gremlin. Serialize clustered upgrades and only list restarts.
-[Service]
-Environment=NEEDRESTART_MODE=l
-ExecCondition=/usr/local/libexec/patch-gremlin-proxmox-lock acquire
-ExecStopPost=/usr/local/libexec/patch-gremlin-proxmox-lock release
-ExecStartPost=-/usr/bin/systemctl start --no-block update-notifier.service
-EOF
-    else
-        write_file "/etc/systemd/system/${upgrade_unit}.d/patch-gremlin.conf" 644 <<EOF
-# Managed by Patch Gremlin - notify once the upgrade run has finished.
-[Service]
-ExecStartPost=-/usr/bin/systemctl start --no-block update-notifier.service
-EOF
-    fi
-    ok "Hooked notifications onto ${upgrade_unit}"
+    install_upgrade_dropin
 
     # Optional heartbeat timer. Note there is no Requires= in [Unit]: that
     # would make systemd activate the service the moment the timer starts,
@@ -1375,13 +1569,25 @@ gather_local_secrets() {
     LOCAL_WEBHOOK_URL="${LOCAL_WEBHOOK_URL:-}"
     LOCAL_HEALTHCHECK_PING_URL="${LOCAL_HEALTHCHECK_PING_URL:-}"
     LOCAL_PUSHOVER_TOKEN="${LOCAL_PUSHOVER_TOKEN:-}"
-    LOCAL_PUSHOVER_USER="${LOCAL_PUSHOVER_USER:-}"
+    LOCAL_PUSHOVER_USER="${LOCAL_PUSHOVER_USER:-${LOCAL_PUSHOVER_USER_KEY:-}}"
+    LOCAL_PUSHOVER_MODE="${LOCAL_PUSHOVER_MODE:-${PUSHOVER_MODE:-error-only}}"
+    LOCAL_PUSHOVER_QUIET_ON_NO_CHANGE="${LOCAL_PUSHOVER_QUIET_ON_NO_CHANGE:-${PUSHOVER_QUIET_ON_NO_CHANGE:-false}}"
+    LOCAL_PUSHOVER_DEVICE="${LOCAL_PUSHOVER_DEVICE:-${PUSHOVER_DEVICE:-}}"
     LOCAL_PUSHOVER_PRIORITY="${LOCAL_PUSHOVER_PRIORITY:-0}"
     LOCAL_PUSHOVER_RETRY="${LOCAL_PUSHOVER_RETRY:-60}"
     LOCAL_PUSHOVER_EXPIRE="${LOCAL_PUSHOVER_EXPIRE:-3600}"
     [[ -z "$LOCAL_HEALTHCHECK_PING_URL" || "$LOCAL_HEALTHCHECK_PING_URL" =~ ^https:// ]] || die "LOCAL_HEALTHCHECK_PING_URL must use HTTPS"
     [[ -z "$LOCAL_PUSHOVER_TOKEN" && -z "$LOCAL_PUSHOVER_USER" ]] || [[ -n "$LOCAL_PUSHOVER_TOKEN" && -n "$LOCAL_PUSHOVER_USER" ]] || die "Pushover requires both LOCAL_PUSHOVER_TOKEN and LOCAL_PUSHOVER_USER"
-    [[ "$LOCAL_PUSHOVER_PRIORITY" =~ ^(0|2)$ ]] || die "LOCAL_PUSHOVER_PRIORITY must be 0 or 2"
+    [[ "$LOCAL_PUSHOVER_MODE" =~ ^(error-only|summary)$ ]] || die "PUSHOVER_MODE must be 'error-only' or 'summary'"
+    [[ "$LOCAL_PUSHOVER_QUIET_ON_NO_CHANGE" =~ ^(true|false)$ ]] || die "PUSHOVER_QUIET_ON_NO_CHANGE must be 'true' or 'false'"
+    [[ -z "$LOCAL_PUSHOVER_DEVICE" || "$LOCAL_PUSHOVER_DEVICE" =~ ^[A-Za-z0-9_-]{1,25}$ ]] || die "PUSHOVER_DEVICE must match [A-Za-z0-9_-]{1,25}"
+    [[ "$LOCAL_PUSHOVER_PRIORITY" =~ ^(0|1|2)$ ]] || die "LOCAL_PUSHOVER_PRIORITY must be 0, 1, or 2"
+    if [[ "$LOCAL_PUSHOVER_PRIORITY" == "2" ]]; then
+        [[ "$LOCAL_PUSHOVER_RETRY" =~ ^[1-9][0-9]{1,4}$ && "$LOCAL_PUSHOVER_EXPIRE" =~ ^[1-9][0-9]{0,4}$ ]] ||
+            die "LOCAL_PUSHOVER_RETRY must be >= 30 and LOCAL_PUSHOVER_EXPIRE must be <= 10800 for priority 2"
+        ((LOCAL_PUSHOVER_RETRY >= 30 && LOCAL_PUSHOVER_RETRY <= 10800 && LOCAL_PUSHOVER_EXPIRE <= 10800)) ||
+            die "LOCAL_PUSHOVER_RETRY must be >= 30 and LOCAL_PUSHOVER_EXPIRE must be <= 10800 for priority 2"
+    fi
 
     [[ "$SECRET_MODE" == "local" ]] || return 0
 
@@ -1540,6 +1746,7 @@ main() {
                     exit 2
                 }
                 PROFILE="$2"
+                PROFILE_EXPLICIT=true
                 shift
                 ;;
             --stagger-minutes)
@@ -1602,6 +1809,23 @@ main() {
 
     detect_os
     ok "Detected $OS_ID $OS_VERSION (type: $OS_TYPE, pkg: $PACKAGE_MANAGER)"
+    detect_proxmox_host
+    if [[ "$PROXMOX_DETECTED" == "yes" ]]; then
+        if [[ "$PROFILE_EXPLICIT" != "true" ]]; then
+            PROFILE="proxmox"
+            ok "Detected Proxmox VE host; automatically selecting --profile proxmox"
+        elif [[ "$PROFILE" == "default" ]]; then
+            if [[ "${PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX:-false}" == "true" ]]; then
+                warn "Running --profile default on a detected Proxmox VE host because PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true was set"
+            else
+                die "Refusing --profile default on a detected Proxmox VE host. Use --profile proxmox, or set PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true to override."
+            fi
+        fi
+    elif [[ "$PROXMOX_DETECTED" == "indeterminate" ]]; then
+        if [[ "$PROFILE" != "proxmox" && "${PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX:-false}" != "true" ]]; then
+            die "Proxmox VE detection probe was indeterminate (${PROXMOX_PROBE_ERR}); refusing to write default config. Pass --profile proxmox or resolve dpkg-query."
+        fi
+    fi
     if [[ "$PROFILE" == "proxmox" && "$OS_TYPE" != "debian" ]]; then
         die "The Proxmox profile requires a Debian-family system"
     fi
@@ -1635,13 +1859,23 @@ main() {
     DOPPLER_HEALTHCHECK_SECRET="${DOPPLER_HEALTHCHECK_SECRET:-UPDATE_NOTIFIER_HEALTHCHECK_PING_URL}"
     DOPPLER_PUSHOVER_TOKEN_SECRET="${DOPPLER_PUSHOVER_TOKEN_SECRET:-UPDATE_NOTIFIER_PUSHOVER_TOKEN}"
     DOPPLER_PUSHOVER_USER_SECRET="${DOPPLER_PUSHOVER_USER_SECRET:-UPDATE_NOTIFIER_PUSHOVER_USER}"
+    DOPPLER_PUSHOVER_DEVICE_SECRET="${DOPPLER_PUSHOVER_DEVICE_SECRET:-UPDATE_NOTIFIER_PUSHOVER_DEVICE}"
 
     # --update-only refreshes scripts AND units/hooks. The old option 2 copied
     # only update-notifier.sh, so a version that changed the unit layout left
     # a half-upgraded install behind.
     if [[ "$update_only" == "true" ]]; then
         say "${GREEN}Refreshing installed components...${NC}"
+        if [[ "$OS_TYPE" == "debian" && "$PROFILE" != "proxmox" && -f "$(p /etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox)" ]]; then
+            PROFILE="proxmox"
+        fi
         install_scripts
+        if [[ "$PROFILE" == "proxmox" ]]; then
+            write_proxmox_apt_policy
+            install_proxmox_controls
+            verify_proxmox_apt_policy
+        fi
+        install_upgrade_dropin
         refresh_unit_home
         migrate_home_dropin
         remove_legacy_artifacts

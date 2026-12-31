@@ -32,6 +32,7 @@ setup_sandbox() {
     export STUB_CAPTURE_DIR
     mkdir -p "$STUB_CAPTURE_DIR"
     export PATCH_GREMLIN_STATE_DIR="$SANDBOX/state"
+    export PATCH_GREMLIN_RUN_DIR="$SANDBOX/run"
     export PATCH_GREMLIN_SECRETS_FILE="$SANDBOX/secrets.conf"
     export PATCH_GREMLIN_CONFIG_FILE="$SANDBOX/config.sh"
     stub_path

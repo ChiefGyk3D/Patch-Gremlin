@@ -116,6 +116,100 @@ setup() { setup_sandbox; load_notifier; }
     [ "$(wc -l < "$EVENTS_FILE")" -eq 1 ]
 }
 
+@test "Pushover summary mode maps priorities -1, 0, 1, and 2 correctly" {
+    PUSHOVER_TOKEN=secret PUSHOVER_USER=user PUSHOVER_MODE=summary
+    PATCH_GREMLIN_REBOOT_REQUIRED_FILE="$SANDBOX/no-reboot"
+
+    UPDATE_STATUS=error REBOOT_REQUIRED=0 PUSHOVER_PRIORITY=0
+    [ "$(pushover_effective_priority)" = "1" ]
+
+    UPDATE_STATUS=error REBOOT_REQUIRED=0 PUSHOVER_PRIORITY=2
+    [ "$(pushover_effective_priority)" = "2" ]
+
+    UPDATE_STATUS=updates-available REBOOT_REQUIRED=0 PUSHOVER_PRIORITY=0
+    [ "$(pushover_effective_priority)" = "0" ]
+
+    UPDATE_STATUS=updated REBOOT_REQUIRED=1 PUSHOVER_PRIORITY=0
+    [ "$(pushover_effective_priority)" = "0" ]
+
+    UPDATE_STATUS=updated REBOOT_REQUIRED=0 PUSHOVER_PRIORITY=0
+    [ "$(pushover_effective_priority)" = "-1" ]
+
+    UPDATE_STATUS=no-updates REBOOT_REQUIRED=0 PUSHOVER_QUIET_ON_NO_CHANGE=false
+    [ "$(pushover_effective_priority)" = "-1" ]
+}
+
+@test "Pushover quiet-on-no-change suppresses routine no-updates but keeps reboot, updates, and errors" {
+    PUSHOVER_TOKEN=secret PUSHOVER_USER=user PUSHOVER_MODE=summary
+    PUSHOVER_QUIET_ON_NO_CHANGE=true
+    PATCH_GREMLIN_REBOOT_REQUIRED_FILE="$SANDBOX/no-reboot"
+
+    UPDATE_STATUS=no-updates REBOOT_REQUIRED=0
+    run pushover_enabled
+    [ "$status" -ne 0 ]
+
+    UPDATE_STATUS=no-updates REBOOT_REQUIRED=1
+    run pushover_enabled
+    [ "$status" -eq 0 ]
+    [ "$(pushover_effective_priority)" = "0" ]
+
+    UPDATE_STATUS=updated REBOOT_REQUIRED=0
+    run pushover_enabled
+    [ "$status" -eq 0 ]
+
+    UPDATE_STATUS=updates-available REBOOT_REQUIRED=0
+    run pushover_enabled
+    [ "$status" -eq 0 ]
+
+    UPDATE_STATUS=error REBOOT_REQUIRED=0
+    run pushover_enabled
+    [ "$status" -eq 0 ]
+}
+
+@test "Pushover supports PUSHOVER_DEVICE validation and PUSHOVER_USER_KEY alias" {
+    PUSHOVER_TOKEN=secret PUSHOVER_USER="" PUSHOVER_USER_KEY=aliasuser
+    PUSHOVER_MODE=summary UPDATE_STATUS=updated REBOOT_REQUIRED=0
+    PATCH_GREMLIN_REBOOT_REQUIRED_FILE="$SANDBOX/no-reboot"
+    PUSHOVER_DEVICE=pixel_9a
+    SUMMARY_BODY="2 package(s) updated"
+
+    run pushover_enabled
+    [ "$status" -eq 0 ]
+    form="$(pushover_form_body)"
+    [[ "$form" == *'user=aliasuser'* ]]
+    [[ "$form" == *'priority=-1'* ]]
+    [[ "$form" == *'device=pixel_9a'* ]]
+
+    # Invalid device name must be rejected without sending a curl request.
+    PUSHOVER_DEVICE='bad&device'
+    NOTIFICATION_SENT=false ERRORS=""
+    pushover_send
+    [ "$NOTIFICATION_SENT" = "false" ]
+    [[ "$ERRORS" == *"Pushover"* ]]
+    [ -z "$(find "$STUB_CAPTURE_DIR" -name 'call-*' -print -quit)" ]
+
+    # Priority-2 retry < 30 or expire > 10800 must be rejected without sending.
+    PUSHOVER_DEVICE="" UPDATE_STATUS=error PUSHOVER_PRIORITY=2
+    PUSHOVER_RETRY=1 PUSHOVER_EXPIRE=3600
+    NOTIFICATION_SENT=false ERRORS=""
+    pushover_send
+    [ "$NOTIFICATION_SENT" = "false" ]
+    [ -z "$(find "$STUB_CAPTURE_DIR" -name 'call-*' -print -quit)" ]
+
+    PUSHOVER_RETRY=30 PUSHOVER_EXPIRE=10801
+    NOTIFICATION_SENT=false ERRORS=""
+    pushover_send
+    [ "$NOTIFICATION_SENT" = "false" ]
+    [ -z "$(find "$STUB_CAPTURE_DIR" -name 'call-*' -print -quit)" ]
+
+    # Overflowing 64-bit integer must be rejected without arithmetic wraparound.
+    PUSHOVER_RETRY=30 PUSHOVER_EXPIRE=18446744073709551616
+    NOTIFICATION_SENT=false ERRORS=""
+    pushover_send
+    [ "$NOTIFICATION_SENT" = "false" ]
+    [ -z "$(find "$STUB_CAPTURE_DIR" -name 'call-*' -print -quit)" ]
+}
+
 @test "load_secrets reads PATCH_GREMLIN_EVENTS_FILE and PATCH_GREMLIN_EVENTS_MAX_BYTES from env file" {
     envfile="$SANDBOX/env"
     cat > "$envfile" <<EOF

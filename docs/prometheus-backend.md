@@ -41,8 +41,9 @@ freshness and fails closed if APT state or commands are broken:
   must resolve to a classified candidate repository row).
 - If list freshness, `apt-get -s upgrade`, or `apt-cache policy` fails, the
   collector emits `patch_gremlin_collector_success 0` alongside
-  `patch_gremlin_apt_lists_timestamp_seconds`, reboot-required metrics, and
-  last-run state metrics, and omits `patch_gremlin_pending_packages` and
+  `patch_gremlin_apt_lists_timestamp_seconds`, reboot-required metrics,
+  precheck/quorum metrics (when valid state exists), and last-run state
+  metrics, and omits `patch_gremlin_pending_packages` and
   `patch_gremlin_held_back_packages` so broken APT state never looks like zero
   pending updates.
 
@@ -68,7 +69,17 @@ Every emitted metric includes `# HELP` and `# TYPE <metric> gauge` metadata:
   `esm-infra/`, or `esm-apps/`), and Proxmox (`download.proxmox.com`,
   `enterprise.proxmox.com`).
 - `patch_gremlin_reboot_required`, compatibility alias `node_reboot_required`,
-  and `patch_gremlin_reboot_required_packages` (count of nonempty lines in
+  `patch_gremlin_reboot_required_since_timestamp_seconds` (Unix mtime of
+  `/var/run/reboot-required` when it is a regular non-symlink file with a valid
+  non-future mtime, or `0` when absent), and
+  `patch_gremlin_reboot_required_packages` (count of nonempty lines in
   `/var/run/reboot-required.pkgs`).
+- `patch_gremlin_precheck_ok`: `1` ok, `0` blocked; emitted when
+  `/var/lib/patch-gremlin/precheck` (or `/run/patch-gremlin/precheck` fallback)
+  exists and passes strict ownership, mode, and non-symlink checks (omitted
+  when absent).
+- `patch_gremlin_proxmox_quorum`: `1` quorate, `0` lost; emitted from validated
+  precheck state on clustered Proxmox nodes (omitted on non-clustered nodes or
+  when `na`).
 - `patch_gremlin_last_run_status{status="updated|none|failed|unknown"}`:
   one-hot indicator of the last run status.

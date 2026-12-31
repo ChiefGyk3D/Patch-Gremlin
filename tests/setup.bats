@@ -144,26 +144,26 @@ default_install() {
     cluster_run_root="$(mktemp -d "$BATS_TEST_TMPDIR/cluster-run.XXXXXX")"
     mkdir -p "$cluster_root/priv"
     : > "$cluster_root/corosync.conf"
-    run env PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
+    run env INVOCATION_ID=inv-setup-1 PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
         PATCH_GREMLIN_RUN_ROOT="$cluster_run_root" "$lock" acquire
     [ "$status" -eq 0 ]
     [ -f "$cluster_root/priv/patch-gremlin-upgrade.lock/created" ]
-    run env PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
+    run env INVOCATION_ID=inv-setup-2 PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
         PATCH_GREMLIN_RUN_ROOT="$cluster_run_root" "$lock" acquire
     [ "$status" -ne 0 ]
     [[ "$output" == *"another cluster node"* ]]
-    run env PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
+    run env INVOCATION_ID=inv-setup-1 PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
         PATCH_GREMLIN_RUN_ROOT="$cluster_run_root" "$lock" release
     [ "$status" -eq 0 ]
     [ ! -e "$cluster_root/priv/patch-gremlin-upgrade.lock" ]
 
     mkdir "$cluster_root/priv/patch-gremlin-upgrade.lock"
     printf '1\n' > "$cluster_root/priv/patch-gremlin-upgrade.lock/created"
-    run env PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
+    run env INVOCATION_ID=inv-setup-3 PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
         PATCH_GREMLIN_RUN_ROOT="$cluster_run_root" "$lock" acquire
     [ "$status" -eq 0 ]
     [[ "$output" == *"stale"* ]]
-    run env PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
+    run env INVOCATION_ID=inv-setup-3 PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
         PATCH_GREMLIN_RUN_ROOT="$cluster_run_root" "$lock" release
     [ "$status" -eq 0 ]
 
@@ -175,8 +175,9 @@ default_install() {
     : > "$noncluster_root/corosync.conf"
     run env PATCH_GREMLIN_PVE_ROOT="$noncluster_root" \
         PATCH_GREMLIN_RUN_ROOT="$cluster_run_root" "$lock" acquire
-    [ "$status" -eq 0 ]
+    [ "$status" -ne 0 ]
     [[ "$output" == *"lock path is absent"* ]]
+    [[ "$output" == *"refusing unserialized upgrade"* ]]
 
     proxmox_root="$ROOTDIR"
     ROOTDIR="$(mktemp -d "$BATS_TEST_TMPDIR/default-profile.XXXXXX")"
@@ -262,13 +263,13 @@ stage_proxmox_lock_helper() {
     mkdir -p "$cluster_root/priv"
     : > "$cluster_root/corosync.conf"
 
-    run env PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a \
+    run env PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a INVOCATION_ID=inv-marker-lost \
         PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$node_a_root" \
         "$lock" acquire
     [ "$status" -eq 0 ]
     rm -f "$node_a_root/patch-gremlin-proxmox-lock.marker"
 
-    run env PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a \
+    run env PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a INVOCATION_ID=inv-marker-lost \
         PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$node_a_root" \
         "$lock" release
     [ "$status" -eq 0 ]
@@ -1077,4 +1078,427 @@ default_rhel_install() {
     [ "$status" -eq 0 ]
     [ ! -e "$ROOTDIR/etc/systemd/system/dnf5-automatic.service.d/patch-gremlin.conf" ]
     [ ! -e "$ROOTDIR/etc/systemd/system/dnf5-automatic.timer.d" ]
+}
+
+# --------------------------------------------------------------------------
+# Issue #82: Proxmox auto-detection, Package-Blacklist, 52pve preservation,
+# precheck wiring, and Pushover summary setup
+# --------------------------------------------------------------------------
+
+@test "setup: auto-detects Proxmox via pveversion binary and selects proxmox profile" {
+    fake_pve="$SANDBOX/pveversion"
+    printf '#!/bin/bash\necho "pve-manager/8.3.0"\n' > "$fake_pve"
+    chmod +x "$fake_pve"
+
+    install_debian PATCH_GREMLIN_PVE_VERSION_BIN="$fake_pve" \
+        UPDATE_TYPE=all UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=true \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Detected Proxmox VE host; automatically selecting --profile proxmox"* ]]
+    [ -f "$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox" ]
+    grep -Fxq 'Unattended-Upgrade::Automatic-Reboot "false";' "$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox"
+}
+
+@test "setup: auto-detects Proxmox via dpkg-query when pve-manager is installed" {
+    fake_dq="$SANDBOX/dpkg-query"
+    printf '#!/bin/bash\necho "install ok installed"\n' > "$fake_dq"
+    chmod +x "$fake_dq"
+
+    install_debian PATCH_GREMLIN_DPKG_QUERY_BIN="$fake_dq" \
+        UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"automatically selecting --profile proxmox"* ]]
+    [ -f "$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox" ]
+}
+
+@test "setup: explicit --profile default on Proxmox fails closed unless override env is set" {
+    fake_pve="$SANDBOX/pveversion"
+    printf '#!/bin/bash\necho "pve-manager/8.3.0"\n' > "$fake_pve"
+    chmod +x "$fake_pve"
+
+    run env PATH="$HELPERS:$PATH" PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_OS_TYPE=debian PATCH_GREMLIN_PVE_VERSION_BIN="$fake_pve" \
+        UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --non-interactive --profile default
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true"* ]]
+    [ ! -e "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
+
+    run env PATH="$HELPERS:$PATH" PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_OS_TYPE=debian PATCH_GREMLIN_PVE_VERSION_BIN="$fake_pve" \
+        PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true \
+        UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --non-interactive --profile default
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true"* ]]
+    [ -f "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
+}
+
+@test "setup: proxmox profile writes defense-in-depth Package-Blacklist and preserves 52pve-autodeploy-unattended" {
+    mkdir -p "$ROOTDIR/etc/apt/apt.conf.d"
+    pve_auto="$ROOTDIR/etc/apt/apt.conf.d/52pve-autodeploy-unattended"
+    cat > "$pve_auto" <<'EOF'
+// Managed by pve-autodeploy - do not modify
+Unattended-Upgrade::Allowed-Origins {
+        "${distro_id}:${distro_codename}-security";
+};
+Unattended-Upgrade::Package-Blacklist {
+        "custom-local-pkg";
+};
+Unattended-Upgrade::Automatic-Reboot "true";
+EOF
+    before_sha="$(sha256sum "$pve_auto")"
+
+    run env PATH="$HELPERS:$PATH" PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_OS_TYPE=debian UPDATE_TYPE=security UPDATE_SCHEDULE=daily \
+        UPDATE_TIME=02:30 SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --non-interactive --profile proxmox
+    [ "$status" -eq 0 ]
+    [ "$(sha256sum "$pve_auto")" = "$before_sha" ]
+
+    config="$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox"
+    for pattern in 'pve-*' 'proxmox-*' 'libpve-*' 'corosync*' 'ceph*' 'qemu-*' 'zfs*'; do
+        grep -Fq "\"${pattern}\";" "$config"
+    done
+
+    # A later fragment clearing Package-Blacklist must fail policy verification.
+    cat > "$ROOTDIR/etc/apt/apt.conf.d/99zzz-clear-blacklist" <<'EOF'
+#clear Unattended-Upgrade::Package-Blacklist;
+EOF
+    run env PATH="$HELPERS:$PATH" PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_OS_TYPE=debian UPDATE_TYPE=security UPDATE_SCHEDULE=daily \
+        UPDATE_TIME=02:30 SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --non-interactive --profile proxmox
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Package-Blacklist is missing"* ]]
+}
+
+@test "setup: installs patch-gremlin-precheck and wires ExecStartPre on Debian and Proxmox" {
+    default_install
+    [ "$status" -eq 0 ]
+    [ -x "$ROOTDIR/usr/local/libexec/patch-gremlin-precheck" ]
+    grep -Fxq 'ExecStartPre=/usr/local/libexec/patch-gremlin-precheck' \
+        "$ROOTDIR/etc/systemd/system/apt-daily-upgrade.service.d/patch-gremlin.conf"
+
+    proxmox_root="$(mktemp -d "$BATS_TEST_TMPDIR/proxmox-precheck.XXXXXX")"
+    run env PATH="$HELPERS:$PATH" PATCH_GREMLIN_ROOT="$proxmox_root" \
+        PATCH_GREMLIN_OS_TYPE=debian UPDATE_TYPE=security UPDATE_SCHEDULE=daily \
+        UPDATE_TIME=02:30 SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --non-interactive --profile proxmox
+    [ "$status" -eq 0 ]
+    [ -x "$proxmox_root/usr/local/libexec/patch-gremlin-precheck" ]
+    drop_in="$proxmox_root/etc/systemd/system/apt-daily-upgrade.service.d/patch-gremlin.conf"
+    grep -Fxq 'ExecCondition=/usr/local/libexec/patch-gremlin-proxmox-lock acquire' "$drop_in"
+    grep -Fxq 'ExecStartPre=/usr/local/libexec/patch-gremlin-precheck' "$drop_in"
+    grep -Fxq 'ExecStopPost=/usr/local/libexec/patch-gremlin-proxmox-lock release' "$drop_in"
+    grep -Fxq 'ExecStartPost=-/usr/bin/systemctl start --no-block update-notifier.service' "$drop_in"
+}
+
+@test "setup: Pushover summary mode, quiet-on-no-change, device, and user-key alias" {
+    default_install LOCAL_DISCORD_WEBHOOK= LOCAL_PUSHOVER_TOKEN=tok123 \
+        LOCAL_PUSHOVER_USER_KEY=usr456 PUSHOVER_MODE=summary \
+        PUSHOVER_QUIET_ON_NO_CHANGE=true PUSHOVER_DEVICE=phone_1
+    [ "$status" -eq 0 ]
+    secrets="$ROOTDIR/etc/update-notifier/secrets.conf"
+    grep -Fxq 'PUSHOVER_USER="usr456"' "$secrets"
+    grep -Fxq 'PUSHOVER_MODE="summary"' "$secrets"
+    grep -Fxq 'PUSHOVER_QUIET_ON_NO_CHANGE="true"' "$secrets"
+    grep -Fxq 'PUSHOVER_DEVICE="phone_1"' "$secrets"
+
+    default_install LOCAL_DISCORD_WEBHOOK= LOCAL_PUSHOVER_TOKEN=tok123 \
+        LOCAL_PUSHOVER_USER=usr456 PUSHOVER_MODE=invalid
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"PUSHOVER_MODE"* ]]
+
+    default_install LOCAL_DISCORD_WEBHOOK= LOCAL_PUSHOVER_TOKEN=tok123 \
+        LOCAL_PUSHOVER_USER=usr456 PUSHOVER_DEVICE='bad&device'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"PUSHOVER_DEVICE"* ]]
+
+    # Priority-2 API bounds: retry >= 30, expire <= 10800.
+    default_install LOCAL_DISCORD_WEBHOOK= LOCAL_PUSHOVER_TOKEN=tok123 \
+        LOCAL_PUSHOVER_USER=usr456 LOCAL_PUSHOVER_PRIORITY=2 \
+        LOCAL_PUSHOVER_RETRY=29 LOCAL_PUSHOVER_EXPIRE=3600
+    [ "$status" -ne 0 ]
+    [[ "$output" == *">= 30"* ]]
+
+    default_install LOCAL_DISCORD_WEBHOOK= LOCAL_PUSHOVER_TOKEN=tok123 \
+        LOCAL_PUSHOVER_USER=usr456 LOCAL_PUSHOVER_PRIORITY=2 \
+        LOCAL_PUSHOVER_RETRY=30 LOCAL_PUSHOVER_EXPIRE=10801
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"<= 10800"* ]]
+
+    # Overflowing 64-bit integer must be rejected without wraparound.
+    default_install LOCAL_DISCORD_WEBHOOK= LOCAL_PUSHOVER_TOKEN=tok123 \
+        LOCAL_PUSHOVER_USER=usr456 LOCAL_PUSHOVER_PRIORITY=2 \
+        LOCAL_PUSHOVER_RETRY=30 LOCAL_PUSHOVER_EXPIRE=18446744073709551616
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"<= 10800"* ]]
+
+    default_install LOCAL_DISCORD_WEBHOOK= LOCAL_PUSHOVER_TOKEN=tok123 \
+        LOCAL_PUSHOVER_USER=usr456 LOCAL_PUSHOVER_PRIORITY=2 \
+        LOCAL_PUSHOVER_RETRY=30 LOCAL_PUSHOVER_EXPIRE=10800
+    [ "$status" -eq 0 ]
+}
+
+@test "setup: fails closed when dpkg-query Proxmox probe is indeterminate and ignores stderr warnings" {
+    # Stderr warning alongside stdout "install ok installed" must still detect Proxmox.
+    fake_dq_warn="$SANDBOX/dpkg-query-warn"
+    printf '#!/bin/bash\necho "dpkg-query: warning: benign warning" >&2\necho "install ok installed"\nexit 0\n' > "$fake_dq_warn"
+    chmod +x "$fake_dq_warn"
+
+    install_debian PATCH_GREMLIN_DPKG_QUERY_BIN="$fake_dq_warn" \
+        UPDATE_TYPE=all UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=true \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"automatically selecting --profile proxmox"* ]]
+    [ -f "$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox" ]
+
+    # Ambiguous stdout on exit 0 must fail closed as indeterminate.
+    fake_dq_ambig="$SANDBOX/dpkg-query-ambig"
+    printf '#!/bin/bash\necho "garbled output"\nexit 0\n' > "$fake_dq_ambig"
+    chmod +x "$fake_dq_ambig"
+
+    ROOTDIR="$(mktemp -d "$BATS_TEST_TMPDIR/ambig-dq.XXXXXX")"
+    export ROOTDIR
+    install_debian PATCH_GREMLIN_DPKG_QUERY_BIN="$fake_dq_ambig" \
+        UPDATE_TYPE=all UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=true \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"indeterminate"* ]]
+    [ ! -e "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
+
+    fake_dq_err="$SANDBOX/dpkg-query-err"
+    printf '#!/bin/bash\necho "dpkg-query: error: failed to open status file" >&2\necho "dpkg-query: no packages found matching pve-manager" >&2\nexit 2\n' > "$fake_dq_err"
+    chmod +x "$fake_dq_err"
+
+    install_debian PATCH_GREMLIN_DPKG_QUERY_BIN="$fake_dq_err" \
+        UPDATE_TYPE=all UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=true \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"indeterminate"* ]]
+    [ ! -e "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
+
+    fake_dq_notfound="$SANDBOX/dpkg-query-notfound"
+    printf '#!/bin/bash\necho "dpkg-query: no packages found matching pve-manager" >&2\nexit 1\n' > "$fake_dq_notfound"
+    chmod +x "$fake_dq_notfound"
+
+    # Extra blank stderr line on exit 1 must still fail closed as indeterminate.
+    fake_dq_extra_nl="$SANDBOX/dpkg-query-extra-nl"
+    printf '#!/bin/bash\nprintf "dpkg-query: no packages found matching pve-manager\\n\\n" >&2\nexit 1\n' > "$fake_dq_extra_nl"
+    chmod +x "$fake_dq_extra_nl"
+
+    install_debian PATCH_GREMLIN_DPKG_QUERY_BIN="$fake_dq_extra_nl" \
+        UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"indeterminate"* ]]
+    [ ! -e "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
+
+    install_debian PATCH_GREMLIN_DPKG_QUERY_BIN="$fake_dq_notfound" \
+        UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -eq 0 ]
+    [ -f "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
+}
+
+@test "setup: fails closed when PATCH_GREMLIN_PVE_VERSION_BIN override is empty or non-executable" {
+    install_debian PATCH_GREMLIN_PVE_VERSION_BIN="" \
+        UPDATE_TYPE=all UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=true \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"indeterminate"* ]]
+    [[ "$output" == *"PATCH_GREMLIN_PVE_VERSION_BIN"* ]]
+    [ ! -e "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
+
+    install_debian PATCH_GREMLIN_PVE_VERSION_BIN="$SANDBOX/nonexistent-pveversion" \
+        UPDATE_TYPE=all UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=true \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"indeterminate"* ]]
+    [ ! -e "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
+
+    # Explicit --profile proxmox or PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true succeeds cleanly.
+    run env PATH="$HELPERS:$PATH" PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_OS_TYPE=debian PATCH_GREMLIN_PVE_VERSION_BIN="" \
+        UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --non-interactive --profile proxmox
+    [ "$status" -eq 0 ]
+    [ -f "$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox" ]
+
+    ROOTDIR="$(mktemp -d "$BATS_TEST_TMPDIR/pve-bin-override.XXXXXX")"
+    export ROOTDIR
+    install_debian PATCH_GREMLIN_PVE_VERSION_BIN="" \
+        PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true \
+        UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -eq 0 ]
+    [ -f "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
+}
+
+@test "setup: proxmox lock fails closed when /etc/corosync/corosync.conf exists without /etc/pve/corosync.conf" {
+    stage_proxmox_lock_helper
+    lock="$ROOTDIR/usr/local/libexec/patch-gremlin-proxmox-lock"
+    empty_pve="$(mktemp -d "$BATS_TEST_TMPDIR/empty-pve.XXXXXX")"
+    run_root="$(mktemp -d "$BATS_TEST_TMPDIR/corosync-fallback-run.XXXXXX")"
+    fallback_corosync="$BATS_TEST_TMPDIR/corosync.conf"
+    : > "$fallback_corosync"
+
+    run env PATCH_GREMLIN_PVE_ROOT="$empty_pve" \
+        PATCH_GREMLIN_COROSYNC_CONF="$fallback_corosync" \
+        PATCH_GREMLIN_RUN_ROOT="$run_root" "$lock" acquire
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"refusing unserialized upgrade"* ]]
+}
+
+@test "setup: --update-only refreshes Proxmox APT blacklist, lock helper, and ExecStartPre drop-in" {
+    run env PATH="$HELPERS:$PATH" PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_OS_TYPE=debian UPDATE_TYPE=security UPDATE_SCHEDULE=daily \
+        UPDATE_TIME=02:30 SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --non-interactive --profile proxmox
+    [ "$status" -eq 0 ]
+    echo "SENTINEL" >> "$ROOTDIR/etc/update-notifier/secrets.conf"
+
+    # Simulate an older pre-#82 Proxmox install missing Package-Blacklist and ExecStartPre.
+    cat > "$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox" <<'EOF'
+#clear Unattended-Upgrade::Allowed-Origins;
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Origins-Pattern {
+        "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+        "origin=Debian,codename=${distro_codename}-security";
+};
+Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::Automatic-Reboot-Time "03:30";
+APT::Get::AllowUnauthenticated "false";
+Unattended-Upgrade::Verbose "false";
+EOF
+    cat > "$ROOTDIR/etc/systemd/system/apt-daily-upgrade.service.d/patch-gremlin.conf" <<'EOF'
+[Service]
+ExecCondition=/usr/local/libexec/patch-gremlin-proxmox-lock acquire
+ExecStopPost=/usr/local/libexec/patch-gremlin-proxmox-lock release
+ExecStartPost=-/usr/bin/systemctl start --no-block update-notifier.service
+EOF
+
+    run env PATH="$HELPERS:$PATH" PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_OS_TYPE=debian \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --update-only
+    [ "$status" -eq 0 ]
+    grep -q SENTINEL "$ROOTDIR/etc/update-notifier/secrets.conf"
+    grep -Fxq 'ExecStartPre=/usr/local/libexec/patch-gremlin-precheck' \
+        "$ROOTDIR/etc/systemd/system/apt-daily-upgrade.service.d/patch-gremlin.conf"
+    grep -Fq '"pve-*";' "$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox"
+    grep -Fxq 'Unattended-Upgrade::Automatic-Reboot-Time "03:30";' \
+        "$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox"
+}
+
+@test "setup: proxmox lock release does not remove another systemd invocation's lock on the same host" {
+    stage_proxmox_lock_helper
+    lock="$ROOTDIR/usr/local/libexec/patch-gremlin-proxmox-lock"
+    cluster_root="$(mktemp -d "$BATS_TEST_TMPDIR/same-host-lock.XXXXXX")"
+    run_root="$(mktemp -d "$BATS_TEST_TMPDIR/same-host-run.XXXXXX")"
+    mkdir -p "$cluster_root/priv"
+    : > "$cluster_root/corosync.conf"
+
+    # Invocation A acquires the lock.
+    run env PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a INVOCATION_ID=inv-aaaa \
+        PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$run_root" \
+        "$lock" acquire
+    [ "$status" -eq 0 ]
+    owner_a="$(cat "$cluster_root/priv/patch-gremlin-upgrade.lock/owner")"
+    [[ "$owner_a" == node-a:inv-aaaa:* ]]
+
+    # Invocation B on the same host fails acquire; its ExecStopPost release must NOT delete A's lock.
+    run env PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a INVOCATION_ID=inv-bbbb \
+        PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$run_root" \
+        "$lock" acquire
+    [ "$status" -ne 0 ]
+    run env PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a INVOCATION_ID=inv-bbbb \
+        PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$run_root" \
+        "$lock" release
+    [ "$status" -eq 0 ]
+    [ -d "$cluster_root/priv/patch-gremlin-upgrade.lock" ]
+    [ "$(cat "$cluster_root/priv/patch-gremlin-upgrade.lock/owner")" = "$owner_a" ]
+
+    # Invocation A can still release its own lock cleanly.
+    run env PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a INVOCATION_ID=inv-aaaa \
+        PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$run_root" \
+        "$lock" release
+    [ "$status" -eq 0 ]
+    [ ! -e "$cluster_root/priv/patch-gremlin-upgrade.lock" ]
+
+    # Without INVOCATION_ID, manual invocation B cannot delete manual invocation A's lock via plain release.
+    run env -u INVOCATION_ID PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a \
+        PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$run_root" \
+        "$lock" acquire
+    [ "$status" -eq 0 ]
+    owner_manual="$(cat "$cluster_root/priv/patch-gremlin-upgrade.lock/owner")"
+    [[ "$owner_manual" == node-a:manual:* ]]
+
+    run env -u INVOCATION_ID PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a \
+        PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$run_root" \
+        "$lock" release
+    [ "$status" -eq 0 ]
+    [ -d "$cluster_root/priv/patch-gremlin-upgrade.lock" ]
+    [ "$(cat "$cluster_root/priv/patch-gremlin-upgrade.lock/owner")" = "$owner_manual" ]
+
+    # Foreign node cannot delete A's lock even with --force.
+    run env -u INVOCATION_ID PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-b \
+        PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$run_root" \
+        "$lock" release --force
+    [ "$status" -eq 0 ]
+    [ -d "$cluster_root/priv/patch-gremlin-upgrade.lock" ]
+
+    # Explicit release --force on the owning node succeeds for manual recovery.
+    run env -u INVOCATION_ID PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a \
+        PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$run_root" \
+        "$lock" release --force
+    [ "$status" -eq 0 ]
+    [ ! -e "$cluster_root/priv/patch-gremlin-upgrade.lock" ]
+}
+
+@test "setup: proxmox lock canonicalizes PATCH_GREMLIN_PVE_ROOT=/etc/pve// without disabling corosync fallback" {
+    stage_proxmox_lock_helper
+    lock="$ROOTDIR/usr/local/libexec/patch-gremlin-proxmox-lock"
+    run_root="$(mktemp -d "$BATS_TEST_TMPDIR/double-slash-run.XXXXXX")"
+    run env -u PATCH_GREMLIN_COROSYNC_CONF PATCH_GREMLIN_PVE_ROOT="/etc/pve//" \
+        PATCH_GREMLIN_RUN_ROOT="$run_root" bash -x "$lock" acquire
+    [[ "$output" == *"pve_root=/etc/pve"* ]]
+    [[ "$output" == *"corosync_conf=/etc/corosync/corosync.conf"* ]]
+}
+
+@test "setup: --update-only refreshes installed Prometheus textfile collector without ENABLE_PROMETHEUS" {
+    default_install ENABLE_PROMETHEUS=true
+    [ "$status" -eq 0 ]
+    collector="$ROOTDIR/usr/local/bin/patch-gremlin-prometheus-textfile.sh"
+    [ -x "$collector" ]
+    printf '#!/bin/bash\necho stale-collector\n' > "$collector"
+
+    run env PATH="$HELPERS:$PATH" PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_OS_TYPE=debian \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --update-only
+    [ "$status" -eq 0 ]
+    ! grep -q 'stale-collector' "$collector"
+    grep -q 'patch_gremlin_precheck_ok' "$collector"
+    grep -q 'patch_gremlin_reboot_required_since_timestamp_seconds' "$collector"
 }

@@ -3,6 +3,8 @@
 set -uo pipefail
 
 STATE_FILE="${PATCH_GREMLIN_STATE_DIR:-/var/lib/patch-gremlin}/state"
+PRECHECK_FILE="${PATCH_GREMLIN_STATE_DIR:-/var/lib/patch-gremlin}/precheck"
+FALLBACK_PRECHECK_FILE="${PATCH_GREMLIN_RUN_DIR:-/run/patch-gremlin}/precheck"
 TEXTFILE_DIR="${PATCH_GREMLIN_TEXTFILE_DIR:-/var/lib/node_exporter/textfile_collector}"
 OUTPUT_FILE="$TEXTFILE_DIR/patch_gremlin.prom"
 STALE_SECONDS="${PATCH_GREMLIN_STATE_STALE_SECONDS:-129600}"
@@ -23,9 +25,14 @@ last_success_epoch=0
 last_status=unknown
 held_back_count=0
 
+has_precheck=false
+precheck_ok=0
+has_quorum=false
+proxmox_quorum=0
+
 read_state() {
     local file="$1" line key value mode owner expected
-    [[ -r "$file" && ! -L "$file" && -f "$file" ]] || return 1
+    [[ -f "$file" && -r "$file" && ! -L "$file" ]] || return 1
     mode="$(stat -c '%a' -- "$file" 2>/dev/null)" || return 1
     owner="$(stat -c '%u' -- "$file" 2>/dev/null)" || return 1
     expected=0
@@ -51,6 +58,104 @@ read_state() {
                 ;;
         esac
     done <"$file"
+}
+
+read_precheck_one() {
+    local file="$1" line key value mode owner expected
+    local parsed_status="" parsed_quorum="" parsed_quorum_ok="" parsed_epoch=0
+    PRECHECK_ONE_STATUS=""
+    PRECHECK_ONE_QUORUM=""
+    PRECHECK_ONE_QUORUM_OK=""
+    PRECHECK_ONE_EPOCH=0
+    [[ -f "$file" && -r "$file" && ! -L "$file" ]] || return 1
+    mode="$(stat -c '%a' -- "$file" 2>/dev/null)" || return 1
+    owner="$(stat -c '%u' -- "$file" 2>/dev/null)" || return 1
+    expected=0
+    if [[ "$(id -u)" -ne 0 ]]; then
+        expected="$(id -u)"
+    fi
+    (((8#$mode & 022) == 0)) || return 1
+    [[ "$owner" == "$expected" ]] || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$line" == *=* ]] || continue
+        key="${line%%=*}"
+        value="${line#*=}"
+        case "$key" in
+            precheck_status)
+                if [[ "$value" =~ ^(ok|blocked)$ ]]; then
+                    parsed_status="$value"
+                fi
+                ;;
+            precheck_epoch)
+                if [[ "$value" =~ ^[0-9]+$ ]]; then
+                    parsed_epoch="$value"
+                fi
+                ;;
+            quorum_status)
+                if [[ "$value" =~ ^(ok|lost|na)$ ]]; then
+                    parsed_quorum="$value"
+                fi
+                ;;
+            quorum_ok)
+                if [[ "$value" =~ ^(1|0|na)$ ]]; then
+                    parsed_quorum_ok="$value"
+                fi
+                ;;
+        esac
+    done <"$file"
+    [[ -n "$parsed_status" ]] || return 1
+    PRECHECK_ONE_STATUS="$parsed_status"
+    PRECHECK_ONE_QUORUM="$parsed_quorum"
+    PRECHECK_ONE_QUORUM_OK="$parsed_quorum_ok"
+    PRECHECK_ONE_EPOCH="$parsed_epoch"
+    return 0
+}
+
+read_precheck() {
+    local candidate best_status="" best_quorum="" best_quorum_ok="" best_epoch=-1
+    for candidate in "$PRECHECK_FILE" "$FALLBACK_PRECHECK_FILE"; do
+        if read_precheck_one "$candidate"; then
+            if ((PRECHECK_ONE_EPOCH >= best_epoch)); then
+                best_status="$PRECHECK_ONE_STATUS"
+                best_quorum="$PRECHECK_ONE_QUORUM"
+                best_quorum_ok="$PRECHECK_ONE_QUORUM_OK"
+                best_epoch="$PRECHECK_ONE_EPOCH"
+            fi
+        fi
+    done
+    case "$best_status" in
+        ok)
+            has_precheck=true
+            precheck_ok=1
+            ;;
+        blocked)
+            has_precheck=true
+            precheck_ok=0
+            ;;
+    esac
+    case "$best_quorum" in
+        ok)
+            has_quorum=true
+            proxmox_quorum=1
+            ;;
+        lost)
+            has_quorum=true
+            proxmox_quorum=0
+            ;;
+        "")
+            case "$best_quorum_ok" in
+                1)
+                    has_quorum=true
+                    proxmox_quorum=1
+                    ;;
+                0)
+                    has_quorum=true
+                    proxmox_quorum=0
+                    ;;
+            esac
+            ;;
+    esac
+    return 0
 }
 
 state_ok=false
@@ -325,9 +430,16 @@ if [[ "$apt_lists_ok" == true && "$apt_ok" == true && "$policy_ok" == true ]]; t
     fi
 fi
 
+read_precheck || true
+
 reboot=0
-if [[ -e "$REBOOT_FILE" ]]; then
+reboot_since=0
+if [[ -f "$REBOOT_FILE" && ! -L "$REBOOT_FILE" ]]; then
     reboot=1
+    reboot_mtime="$(stat -c '%Y' -- "$REBOOT_FILE" 2>/dev/null || printf '0')"
+    if [[ "$reboot_mtime" =~ ^[0-9]+$ ]] && ((reboot_mtime > 0 && reboot_mtime <= now)); then
+        reboot_since="$reboot_mtime"
+    fi
 fi
 reboot_packages=0
 if [[ ! -L "$REBOOT_PKGS_FILE" && -f "$REBOOT_PKGS_FILE" && -r "$REBOOT_PKGS_FILE" ]]; then
@@ -404,9 +516,22 @@ exec 3>"$tmp" || exit 1
     echo '# HELP node_reboot_required Compatibility alias indicating whether the host reports a reboot is required (1 = yes, 0 = no).'
     echo '# TYPE node_reboot_required gauge'
     echo "node_reboot_required $reboot"
+    echo '# HELP patch_gremlin_reboot_required_since_timestamp_seconds Unix timestamp when reboot-required was created, or 0 if not required.'
+    echo '# TYPE patch_gremlin_reboot_required_since_timestamp_seconds gauge'
+    echo "patch_gremlin_reboot_required_since_timestamp_seconds $reboot_since"
     echo '# HELP patch_gremlin_reboot_required_packages Number of packages listed in reboot-required.pkgs.'
     echo '# TYPE patch_gremlin_reboot_required_packages gauge'
     echo "patch_gremlin_reboot_required_packages $reboot_packages"
+    if [[ "$has_precheck" == true ]]; then
+        echo '# HELP patch_gremlin_precheck_ok Result of the latest pre-patch safety check (1 = ok, 0 = blocked).'
+        echo '# TYPE patch_gremlin_precheck_ok gauge'
+        echo "patch_gremlin_precheck_ok $precheck_ok"
+    fi
+    if [[ "$has_quorum" == true ]]; then
+        echo '# HELP patch_gremlin_proxmox_quorum Proxmox cluster quorum state from latest pre-patch check (1 = quorate, 0 = lost).'
+        echo '# TYPE patch_gremlin_proxmox_quorum gauge'
+        echo "patch_gremlin_proxmox_quorum $proxmox_quorum"
+    fi
     echo '# HELP patch_gremlin_last_run_status One-hot indicator of the last Patch Gremlin run status.'
     echo '# TYPE patch_gremlin_last_run_status gauge'
     for status in updated none failed unknown; do

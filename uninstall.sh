@@ -114,7 +114,8 @@ rm -f "$(p /etc/systemd/system/apt-daily-upgrade.service.d/patch-gremlin.conf)" 
     "$(p /etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox)" \
     "$(p /etc/apt/apt.conf.d/52patch-gremlin-proxmox)" \
     "$(p /etc/needrestart/conf.d/99zz-patch-gremlin-proxmox.conf)" \
-    "$(p /usr/local/libexec/patch-gremlin-proxmox-lock)"
+    "$(p /usr/local/libexec/patch-gremlin-proxmox-lock)" \
+    "$(p /usr/local/libexec/patch-gremlin-precheck)"
 # Only our own drop-in goes; the directories may hold other admins' files, so
 # they are removed only if they end up empty.
 rm -f "$(p /etc/systemd/system/apt-daily-upgrade.timer.d/patch-gremlin.conf)" \
@@ -140,7 +141,8 @@ rm -f "$(p /usr/local/bin/update-notifier.sh)" \
 say "${YELLOW}Removing configuration and state...${NC}"
 rm -rf "$(p /etc/update-notifier)" "$(p /var/lib/patch-gremlin)"
 rm -f "$(p /run/patch-gremlin.lock)"
-rm -f "$(p /run/patch-gremlin/patch-gremlin-proxmox-lock.marker)"
+rm -f "$(p /run/patch-gremlin/patch-gremlin-proxmox-lock.marker)" \
+    "$(p /run/patch-gremlin/precheck)"
 rmdir "$(p /run/patch-gremlin)" 2>/dev/null || true
 ok "Removed secrets, configuration and state"
 

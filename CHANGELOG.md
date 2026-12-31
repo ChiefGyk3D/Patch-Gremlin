@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Auto-detect Proxmox VE hosts in `setup-unattended-upgrades.sh` and select
+  `--profile proxmox` automatically unless `--profile default` is explicitly
+  allowed with `PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true`.
+- Add defense-in-depth `Unattended-Upgrade::Package-Blacklist` patterns
+  (`pve-*`, `proxmox-*`, `libpve-*`, `corosync*`, `ceph*`, `qemu-*`, `zfs*`) to
+  `/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox`, verified by `apt-config dump`
+  while preserving `/etc/apt/apt.conf.d/52pve-autodeploy-unattended`.
+- Add `/usr/local/libexec/patch-gremlin-precheck` (`scripts/patch-gremlin-precheck.sh`)
+  wired into `apt-daily-upgrade.service` via `ExecStartPre=` to verify `/` and
+  `/boot` free space (including separate `/boot` fstab mount verification),
+  `dpkg --audit`, and Proxmox cluster quorum (`pvecm status`), writing
+  mode-0600 atomic state and triggering immediate error alerts on block.
+- Add `patch_gremlin_reboot_required_since_timestamp_seconds`,
+  `patch_gremlin_precheck_ok`, and `patch_gremlin_proxmox_quorum` to the
+  canonical Prometheus textfile collector (`monitoring/prometheus-textfile.sh`).
+- Add Pushover `PUSHOVER_MODE=summary` with automatic priority mapping (`-1`
+  quiet, `0` normal, `1` high on errors, `2` emergency when configured),
+  `PUSHOVER_QUIET_ON_NO_CHANGE`, optional `PUSHOVER_DEVICE`, and the
+  `PUSHOVER_USER_KEY` alias.
 - Add APT list freshness validation (`PATCH_GREMLIN_APT_STAMP_FILE`,
   `PATCH_GREMLIN_APT_LISTS_DIR`, `PATCH_GREMLIN_APT_LISTS_MAX_AGE_SECONDS`) to
   `monitoring/prometheus-textfile.sh`, emitting

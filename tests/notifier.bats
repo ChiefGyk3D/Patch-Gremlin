@@ -394,7 +394,8 @@ MATRIX_ROOM_ID="!room:example.org"'
 @test "NOTIFY_ON=changes stays silent when nothing changed" {
     write_secrets 'DISCORD_WEBHOOK="https://discord.com/api/webhooks/1/abc"'
     run_notifier PATCH_GREMLIN_LOG_FILE="$FIXTURES/uu-no-updates.log" \
-                 PATCH_GREMLIN_OS_TYPE=debian PATCH_GREMLIN_NOTIFY_ON=changes
+                 PATCH_GREMLIN_OS_TYPE=debian PATCH_GREMLIN_NOTIFY_ON=changes \
+                 PATCH_GREMLIN_REBOOT_REQUIRED_FILE="$SANDBOX/no-reboot"
     [ "$status" -eq 0 ]
     [ ! -e "$STUB_CAPTURE_DIR/payload-1" ]
 }
@@ -642,4 +643,88 @@ helpers_without_hostname() {
     [ "$status" -eq 0 ]
     title="$(payload_field "$STUB_CAPTURE_DIR/payload-1" embeds.0.title)"
     [[ "$title" == *"web01.example.com"* ]]
+}
+
+@test "e2e: fresh blocked precheck forces error status with reason on Pushover and Healthchecks" {
+    mkdir -p "$PATCH_GREMLIN_STATE_DIR"
+    cat > "$PATCH_GREMLIN_STATE_DIR/precheck" <<EOF
+precheck_status=blocked
+precheck_reason=Proxmox cluster quorum lost
+precheck_epoch=$(date +%s)
+quorum_status=lost
+quorum_ok=0
+EOF
+    chmod 600 "$PATCH_GREMLIN_STATE_DIR/precheck"
+    write_secrets '
+HEALTHCHECK_PING_URL="https://hc-ping.example.invalid/abc"
+PUSHOVER_TOKEN="tok123"
+PUSHOVER_USER_KEY="usr456"
+PUSHOVER_MODE="summary"
+PUSHOVER_DEVICE="ops_phone"'
+
+    run_notifier PATCH_GREMLIN_LOG_FILE="$FIXTURES/uu-no-updates.log" \
+                 PATCH_GREMLIN_OS_TYPE=debian STUB_UPGRADABLE="" \
+                 PATCH_GREMLIN_REBOOT_REQUIRED_FILE="$SANDBOX/no-reboot"
+    [ "$status" -eq 0 ]
+    grep -q 'last_status=error' "$PATCH_GREMLIN_STATE_DIR/state"
+    # Pushover payload carries high priority (1), device, and exact block reason.
+    grep -rqF 'priority=1' "$STUB_CAPTURE_DIR"/payload-*
+    grep -rqF 'device=ops_phone' "$STUB_CAPTURE_DIR"/payload-*
+    grep -rqF 'Proxmox%20cluster%20quorum%20lost' "$STUB_CAPTURE_DIR"/payload-*
+    # Healthchecks received /fail ping.
+    grep -rqF '/fail' "$STUB_CAPTURE_DIR"/call-*
+}
+
+@test "e2e: Pushover-only summary host with quiet-on-no-change exits 0 cleanly on no-updates" {
+    write_secrets '
+PUSHOVER_TOKEN="tok123"
+PUSHOVER_USER="usr456"
+PUSHOVER_MODE="summary"
+PUSHOVER_QUIET_ON_NO_CHANGE="true"'
+
+    run_notifier PATCH_GREMLIN_LOG_FILE="$FIXTURES/uu-no-updates.log" \
+                 PATCH_GREMLIN_OS_TYPE=debian STUB_UPGRADABLE="" \
+                 PATCH_GREMLIN_REBOOT_REQUIRED_FILE="$SANDBOX/no-reboot"
+    [ "$status" -eq 0 ]
+    [ -z "$(find "$STUB_CAPTURE_DIR" -name 'call-*' -print -quit)" ]
+}
+
+@test "e2e: notifier reads blocked precheck from runtime fallback dir when primary is absent" {
+    mkdir -p "$PATCH_GREMLIN_RUN_DIR"
+    cat > "$PATCH_GREMLIN_RUN_DIR/precheck" <<EOF
+precheck_status=blocked
+precheck_reason=insufficient free space on / (0 MiB available, need 2048 MiB)
+precheck_epoch=$(date +%s)
+quorum_status=na
+quorum_ok=na
+EOF
+    chmod 600 "$PATCH_GREMLIN_RUN_DIR/precheck"
+    write_secrets '
+PUSHOVER_TOKEN="tok123"
+PUSHOVER_USER="usr456"
+PUSHOVER_MODE="summary"'
+
+    run_notifier PATCH_GREMLIN_LOG_FILE="$FIXTURES/uu-no-updates.log" \
+                 PATCH_GREMLIN_OS_TYPE=debian STUB_UPGRADABLE="" \
+                 PATCH_GREMLIN_RUN_DIR="$PATCH_GREMLIN_RUN_DIR" \
+                 PATCH_GREMLIN_REBOOT_REQUIRED_FILE="$SANDBOX/no-reboot"
+    [ "$status" -eq 0 ]
+    grep -rqF 'priority=1' "$STUB_CAPTURE_DIR"/payload-*
+    grep -rqF 'insufficient%20free%20space' "$STUB_CAPTURE_DIR"/payload-*
+}
+
+@test "e2e: NOTIFY_ON=changes still notifies on no-updates when reboot-required exists" {
+    : > "$SANDBOX/reboot-required"
+    write_secrets '
+PUSHOVER_TOKEN="tok123"
+PUSHOVER_USER="usr456"
+PUSHOVER_MODE="summary"
+PUSHOVER_QUIET_ON_NO_CHANGE="true"'
+
+    run_notifier PATCH_GREMLIN_LOG_FILE="$FIXTURES/uu-no-updates.log" \
+                 PATCH_GREMLIN_OS_TYPE=debian STUB_UPGRADABLE="" \
+                 PATCH_GREMLIN_NOTIFY_ON=changes \
+                 PATCH_GREMLIN_REBOOT_REQUIRED_FILE="$SANDBOX/reboot-required"
+    [ "$status" -eq 0 ]
+    grep -rqF 'priority=0' "$STUB_CAPTURE_DIR"/payload-*
 }
