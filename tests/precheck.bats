@@ -273,3 +273,11 @@ run_precheck() {
     grep -Fxq 'precheck_status=blocked' "$SANDBOX/state/precheck"
     grep -Fq 'invalid PATCH_GREMLIN_MIN_BOOT_MIB' "$SANDBOX/state/precheck"
 }
+
+@test "precheck: canonicalizes PATCH_GREMLIN_PVE_ROOT=/etc/pve// without disabling corosync fallback" {
+    run env -u PATCH_GREMLIN_COROSYNC_CONF PATCH_GREMLIN_PVE_ROOT="/etc/pve//" \
+        bash -x "$REPO_ROOT/scripts/patch-gremlin-precheck.sh" --version
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"PVE_ROOT=/etc/pve"* ]]
+    [[ "$output" == *"COROSYNC_CONF=/etc/corosync/corosync.conf"* ]]
+}

@@ -513,9 +513,19 @@ EOF
 #!/bin/bash
 set -euo pipefail
 
-pve_root="${PATCH_GREMLIN_PVE_ROOT:-/etc/pve}"
-pve_root="${pve_root%/}"
-[[ -n "$pve_root" ]] || pve_root="/"
+normalize_path() {
+    local raw="$1" out
+    out="$(realpath -m -- "$raw" 2>/dev/null || printf '%s' "$raw")"
+    while [[ "$out" == *//* ]]; do
+        out="${out//\/\//\/}"
+    done
+    while [[ "$out" != "/" && "$out" == */ ]]; do
+        out="${out%/}"
+    done
+    printf '%s' "${out:-/}"
+}
+
+pve_root="$(normalize_path "${PATCH_GREMLIN_PVE_ROOT:-/etc/pve}")"
 run_root="${PATCH_GREMLIN_RUN_ROOT:-/run/patch-gremlin}"
 if [[ -n "${PATCH_GREMLIN_COROSYNC_CONF+x}" ]]; then
     corosync_conf="$PATCH_GREMLIN_COROSYNC_CONF"
@@ -600,15 +610,20 @@ case "${1:-}" in
         exit 1
         ;;
     release)
+        force_release=false
+        if [[ "${2:-}" == "--force" ]]; then
+            force_release=true
+        elif [[ -n "${2:-}" ]]; then
+            printf 'usage: %s acquire|release [--force]\n' "$0" >&2
+            exit 2
+        fi
         [[ -f "$lock_dir/owner" ]] || exit 0
         lock_owner="$(cat "$lock_dir/owner")"
         node="$(hostname)"
         [[ -n "$lock_owner" && "$lock_owner" == "$node:"* ]] || exit 0
-        if [[ -n "${INVOCATION_ID:-}" ]]; then
+        if [[ "$force_release" != "true" ]]; then
+            [[ -n "${INVOCATION_ID:-}" ]] || exit 0
             [[ "$lock_owner" == "$node:$INVOCATION_ID:"* ]] || exit 0
-        elif [[ -f "$marker" ]]; then
-            marker_owner="$(cat "$marker" 2>/dev/null || true)"
-            [[ -z "$marker_owner" || "$marker_owner" == "$lock_owner" ]] || exit 0
         fi
         rm -f -- "$lock_dir/created"
         rm -f -- "$lock_dir/owner"
@@ -617,7 +632,7 @@ case "${1:-}" in
         log_message "Released the Proxmox cluster upgrade lock"
         ;;
     *)
-        printf 'usage: %s acquire|release\n' "$0" >&2
+        printf 'usage: %s acquire|release [--force]\n' "$0" >&2
         exit 2
         ;;
 esac

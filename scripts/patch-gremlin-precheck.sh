@@ -21,9 +21,19 @@ FALLBACK_PRECHECK_FILE="${RUN_DIR}/precheck"
 
 ROOT_FS="${PATCH_GREMLIN_ROOT_FS:-/}"
 BOOT_FS="${PATCH_GREMLIN_BOOT_FS:-/boot}"
-PVE_ROOT="${PATCH_GREMLIN_PVE_ROOT:-/etc/pve}"
-PVE_ROOT="${PVE_ROOT%/}"
-[[ -n "$PVE_ROOT" ]] || PVE_ROOT="/"
+normalize_path() {
+    local raw="$1" out
+    out="$(realpath -m -- "$raw" 2>/dev/null || printf '%s' "$raw")"
+    while [[ "$out" == *//* ]]; do
+        out="${out//\/\//\/}"
+    done
+    while [[ "$out" != "/" && "$out" == */ ]]; do
+        out="${out%/}"
+    done
+    printf '%s' "${out:-/}"
+}
+
+PVE_ROOT="$(normalize_path "${PATCH_GREMLIN_PVE_ROOT:-/etc/pve}")"
 PVE_VERSION_BIN="${PATCH_GREMLIN_PVE_VERSION_BIN:-/usr/bin/pveversion}"
 if [[ -n "${PATCH_GREMLIN_COROSYNC_CONF+x}" ]]; then
     COROSYNC_CONF="$PATCH_GREMLIN_COROSYNC_CONF"

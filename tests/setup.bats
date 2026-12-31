@@ -144,26 +144,26 @@ default_install() {
     cluster_run_root="$(mktemp -d "$BATS_TEST_TMPDIR/cluster-run.XXXXXX")"
     mkdir -p "$cluster_root/priv"
     : > "$cluster_root/corosync.conf"
-    run env PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
+    run env INVOCATION_ID=inv-setup-1 PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
         PATCH_GREMLIN_RUN_ROOT="$cluster_run_root" "$lock" acquire
     [ "$status" -eq 0 ]
     [ -f "$cluster_root/priv/patch-gremlin-upgrade.lock/created" ]
-    run env PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
+    run env INVOCATION_ID=inv-setup-2 PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
         PATCH_GREMLIN_RUN_ROOT="$cluster_run_root" "$lock" acquire
     [ "$status" -ne 0 ]
     [[ "$output" == *"another cluster node"* ]]
-    run env PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
+    run env INVOCATION_ID=inv-setup-1 PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
         PATCH_GREMLIN_RUN_ROOT="$cluster_run_root" "$lock" release
     [ "$status" -eq 0 ]
     [ ! -e "$cluster_root/priv/patch-gremlin-upgrade.lock" ]
 
     mkdir "$cluster_root/priv/patch-gremlin-upgrade.lock"
     printf '1\n' > "$cluster_root/priv/patch-gremlin-upgrade.lock/created"
-    run env PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
+    run env INVOCATION_ID=inv-setup-3 PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
         PATCH_GREMLIN_RUN_ROOT="$cluster_run_root" "$lock" acquire
     [ "$status" -eq 0 ]
     [[ "$output" == *"stale"* ]]
-    run env PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
+    run env INVOCATION_ID=inv-setup-3 PATCH_GREMLIN_PVE_ROOT="$cluster_root" \
         PATCH_GREMLIN_RUN_ROOT="$cluster_run_root" "$lock" release
     [ "$status" -eq 0 ]
 
@@ -263,13 +263,13 @@ stage_proxmox_lock_helper() {
     mkdir -p "$cluster_root/priv"
     : > "$cluster_root/corosync.conf"
 
-    run env PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a \
+    run env PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a INVOCATION_ID=inv-marker-lost \
         PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$node_a_root" \
         "$lock" acquire
     [ "$status" -eq 0 ]
     rm -f "$node_a_root/patch-gremlin-proxmox-lock.marker"
 
-    run env PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a \
+    run env PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a INVOCATION_ID=inv-marker-lost \
         PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$node_a_root" \
         "$lock" release
     [ "$status" -eq 0 ]
@@ -1287,6 +1287,45 @@ EOF
         "$lock" release
     [ "$status" -eq 0 ]
     [ ! -e "$cluster_root/priv/patch-gremlin-upgrade.lock" ]
+
+    # Without INVOCATION_ID, manual invocation B cannot delete manual invocation A's lock via plain release.
+    run env -u INVOCATION_ID PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a \
+        PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$run_root" \
+        "$lock" acquire
+    [ "$status" -eq 0 ]
+    owner_manual="$(cat "$cluster_root/priv/patch-gremlin-upgrade.lock/owner")"
+    [[ "$owner_manual" == node-a:manual:* ]]
+
+    run env -u INVOCATION_ID PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a \
+        PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$run_root" \
+        "$lock" release
+    [ "$status" -eq 0 ]
+    [ -d "$cluster_root/priv/patch-gremlin-upgrade.lock" ]
+    [ "$(cat "$cluster_root/priv/patch-gremlin-upgrade.lock/owner")" = "$owner_manual" ]
+
+    # Foreign node cannot delete A's lock even with --force.
+    run env -u INVOCATION_ID PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-b \
+        PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$run_root" \
+        "$lock" release --force
+    [ "$status" -eq 0 ]
+    [ -d "$cluster_root/priv/patch-gremlin-upgrade.lock" ]
+
+    # Explicit release --force on the owning node succeeds for manual recovery.
+    run env -u INVOCATION_ID PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a \
+        PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$run_root" \
+        "$lock" release --force
+    [ "$status" -eq 0 ]
+    [ ! -e "$cluster_root/priv/patch-gremlin-upgrade.lock" ]
+}
+
+@test "setup: proxmox lock canonicalizes PATCH_GREMLIN_PVE_ROOT=/etc/pve// without disabling corosync fallback" {
+    stage_proxmox_lock_helper
+    lock="$ROOTDIR/usr/local/libexec/patch-gremlin-proxmox-lock"
+    run_root="$(mktemp -d "$BATS_TEST_TMPDIR/double-slash-run.XXXXXX")"
+    run env -u PATCH_GREMLIN_COROSYNC_CONF PATCH_GREMLIN_PVE_ROOT="/etc/pve//" \
+        PATCH_GREMLIN_RUN_ROOT="$run_root" bash -x "$lock" acquire
+    [[ "$output" == *"pve_root=/etc/pve"* ]]
+    [[ "$output" == *"corosync_conf=/etc/corosync/corosync.conf"* ]]
 }
 
 @test "setup: --update-only refreshes installed Prometheus textfile collector without ENABLE_PROMETHEUS" {
