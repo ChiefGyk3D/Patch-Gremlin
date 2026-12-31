@@ -537,17 +537,19 @@ EOF
     mkdir -p "$out" "$real_lists"
     : > "$real_lists/security.debian.org_dists_bookworm-security_InRelease"
 
-    # Symlinked lists dir
+    # Symlinked lists dir (both without and with trailing slash)
     ln -s "$real_lists" "$SANDBOX/lists-link"
-    run env PATCH_GREMLIN_TEXTFILE_DIR="$out" \
-        PATCH_GREMLIN_APT_LISTS_DIR="$SANDBOX/lists-link" \
-        PATCH_GREMLIN_APT_STAMP_FILE="$SANDBOX/no-such-stamp" \
-        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
-        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
-    [ "$status" -eq 0 ]
-    grep -Fxq 'patch_gremlin_collector_success 0' "$out/patch_gremlin.prom"
-    grep -Fxq 'patch_gremlin_apt_lists_timestamp_seconds 0' "$out/patch_gremlin.prom"
-    refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
+    for bad_dir in "$SANDBOX/lists-link" "$SANDBOX/lists-link/" "$real_lists/"; do
+        run env PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+            PATCH_GREMLIN_APT_LISTS_DIR="$bad_dir" \
+            PATCH_GREMLIN_APT_STAMP_FILE="$SANDBOX/no-such-stamp" \
+            PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+            bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+        [ "$status" -eq 0 ]
+        grep -Fxq 'patch_gremlin_collector_success 0' "$out/patch_gremlin.prom"
+        grep -Fxq 'patch_gremlin_apt_lists_timestamp_seconds 0' "$out/patch_gremlin.prom"
+        refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
+    done
 
     # Symlinked release file inside lists dir
     bad_lists="$SANDBOX/bad-lists"; mkdir -p "$bad_lists"

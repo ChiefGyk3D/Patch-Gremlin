@@ -10,8 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Add APT list freshness validation (`PATCH_GREMLIN_APT_STAMP_FILE`,
-  `PATCH_GREMLIN_APT_LISTS_DIR`) to `monitoring/prometheus-textfile.sh`,
-  emitting `patch_gremlin_apt_lists_timestamp_seconds`,
+  `PATCH_GREMLIN_APT_LISTS_DIR`, `PATCH_GREMLIN_APT_LISTS_MAX_AGE_SECONDS`) to
+  `monitoring/prometheus-textfile.sh`, emitting
+  `patch_gremlin_apt_lists_timestamp_seconds`,
   `patch_gremlin_apt_lists_age_seconds`, and `patch_gremlin_collector_success`.
 - Classify Ubuntu security and Ubuntu Pro ESM repositories
   (`security.ubuntu.com`, `ports.ubuntu.com`, `archive.ubuntu.com`,

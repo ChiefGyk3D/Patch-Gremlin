@@ -32,14 +32,14 @@ read_state() {
     if [[ $(id -u) -ne 0 ]]; then
         expected="$(id -u)"
     fi
-    (( (8#$mode & 022) == 0 )) || return 1
+    (((8#$mode & 022) == 0)) || return 1
     [[ "$owner" == "$expected" ]] || return 1
     while IFS= read -r line || [[ -n "$line" ]]; do
         [[ "$line" == *=* ]] || continue
         key="${line%%=*}"
         value="${line#*=}"
         case "$key" in
-            last_run_epoch|last_success_epoch|held_back_count)
+            last_run_epoch | last_success_epoch | held_back_count)
                 if [[ "$value" =~ ^[0-9]+$ ]]; then
                     printf -v "$key" %s "$value"
                 fi
@@ -50,11 +50,11 @@ read_state() {
                 fi
                 ;;
         esac
-    done < "$file"
+    done <"$file"
 }
 
 state_ok=false
-if read_state "$STATE_FILE" && (( last_run_epoch > 0 )) && (( now - last_run_epoch <= STALE_SECONDS )); then
+if read_state "$STATE_FILE" && ((last_run_epoch > 0)) && ((now - last_run_epoch <= STALE_SECONDS)); then
     state_ok=true
 fi
 if [[ "$state_ok" != true ]]; then
@@ -75,7 +75,7 @@ check_apt_lists_freshness() {
     local f base mtime all_mtime=0 sec_mtime=0 lists_mtime=0 stamp_mtime=0
     local -a all_files=()
 
-    if [[ -z "$APT_LISTS_DIR" || ! -d "$APT_LISTS_DIR" || -L "$APT_LISTS_DIR" || ! -r "$APT_LISTS_DIR" || ! -x "$APT_LISTS_DIR" ]]; then
+    if [[ -z "$APT_LISTS_DIR" || "$APT_LISTS_DIR" == */ || ! -d "$APT_LISTS_DIR" || -L "$APT_LISTS_DIR" || ! -r "$APT_LISTS_DIR" || ! -x "$APT_LISTS_DIR" ]]; then
         return 1
     fi
 
@@ -84,7 +84,7 @@ check_apt_lists_freshness() {
         all_files+=("$f")
     done
 
-    if (( ${#all_files[@]} == 0 )); then
+    if ((${#all_files[@]} == 0)); then
         return 1
     fi
 
@@ -93,28 +93,28 @@ check_apt_lists_freshness() {
             return 1
         fi
         mtime="$(stat -c '%Y' -- "$f" 2>/dev/null)" || return 1
-        if [[ ! "$mtime" =~ ^[0-9]+$ ]] || (( mtime <= 0 || mtime > now + 60 )); then
+        if [[ ! "$mtime" =~ ^[0-9]+$ ]] || ((mtime <= 0 || mtime > now + 60)); then
             return 1
         fi
-        if (( all_mtime == 0 || mtime < all_mtime )); then
+        if ((all_mtime == 0 || mtime < all_mtime)); then
             all_mtime="$mtime"
         fi
         base="$(basename -- "$f")"
         if [[ "$base" == *-security* ]]; then
-            if (( sec_mtime == 0 || mtime < sec_mtime )); then
+            if ((sec_mtime == 0 || mtime < sec_mtime)); then
                 sec_mtime="$mtime"
             fi
         fi
     done
 
-    if (( sec_mtime > 0 )); then
+    if ((sec_mtime > 0)); then
         lists_mtime="$sec_mtime"
     else
         lists_mtime="$all_mtime"
     fi
 
     if [[ -n "$APT_STAMP_FILE" ]]; then
-        if [[ -L "$APT_STAMP_FILE" ]]; then
+        if [[ "$APT_STAMP_FILE" == */ || -L "$APT_STAMP_FILE" ]]; then
             return 1
         fi
         if [[ -e "$APT_STAMP_FILE" ]]; then
@@ -122,22 +122,22 @@ check_apt_lists_freshness() {
                 return 1
             fi
             stamp_mtime="$(stat -c '%Y' -- "$APT_STAMP_FILE" 2>/dev/null)" || return 1
-            if [[ ! "$stamp_mtime" =~ ^[0-9]+$ ]] || (( stamp_mtime <= 0 || stamp_mtime > now + 60 )); then
+            if [[ ! "$stamp_mtime" =~ ^[0-9]+$ ]] || ((stamp_mtime <= 0 || stamp_mtime > now + 60)); then
                 return 1
             fi
         fi
     fi
 
-    if (( stamp_mtime > 0 && stamp_mtime < lists_mtime )); then
+    if ((stamp_mtime > 0 && stamp_mtime < lists_mtime)); then
         effective_lists_mtime="$stamp_mtime"
     else
         effective_lists_mtime="$lists_mtime"
     fi
     if [[ ! "$APT_LISTS_MAX_AGE_SECONDS" =~ ^[1-9][0-9]*$ ]] ||
-        (( ${#APT_LISTS_MAX_AGE_SECONDS} > 10 || APT_LISTS_MAX_AGE_SECONDS > 31536000 )); then
+        ((${#APT_LISTS_MAX_AGE_SECONDS} > 10 || APT_LISTS_MAX_AGE_SECONDS > 31536000)); then
         return 1
     fi
-    if (( now - effective_lists_mtime > APT_LISTS_MAX_AGE_SECONDS )); then
+    if ((now - effective_lists_mtime > APT_LISTS_MAX_AGE_SECONDS)); then
         return 1
     fi
     apt_lists_ok=true
@@ -147,9 +147,9 @@ check_apt_lists_freshness() {
 check_apt_lists_freshness || true
 
 apt_lists_age=0
-if (( effective_lists_mtime > 0 )); then
+if ((effective_lists_mtime > 0)); then
     apt_lists_age=$((now - effective_lists_mtime))
-    if (( apt_lists_age < 0 )); then
+    if ((apt_lists_age < 0)); then
         apt_lists_age=0
     fi
 fi
@@ -180,7 +180,7 @@ if [[ "$apt_ok" == true ]]; then
             if [[ -n "$package" ]]; then
                 pending_candidates["$package"]=1
             fi
-        done <<< "$sim_packages"
+        done <<<"$sim_packages"
         pending_all="${#pending_candidates[@]}"
     fi
 fi
@@ -188,7 +188,7 @@ fi
 policy_ok=false
 policy=""
 if [[ "$apt_ok" == true ]]; then
-    if (( pending_all == 0 )); then
+    if ((pending_all == 0)); then
         policy_ok=true
     elif [[ -n "${PATCH_GREMLIN_APT_POLICY_FILE:-}" ]]; then
         if [[ ! -L "$PATCH_GREMLIN_APT_POLICY_FILE" && -f "$PATCH_GREMLIN_APT_POLICY_FILE" && -r "$PATCH_GREMLIN_APT_POLICY_FILE" ]]; then
@@ -210,7 +210,7 @@ held=0
 
 if [[ "$apt_lists_ok" == true && "$apt_ok" == true && "$policy_ok" == true ]]; then
     policy_parsed_ok=true
-    if (( pending_all > 0 )); then
+    if ((pending_all > 0)); then
         # Accept only the stock apt-cache policy shape. Classification uses the
         # candidate version's exact repository row and exact repository host;
         # package text is data throughout and is never evaluated as shell input.
@@ -243,7 +243,7 @@ if [[ "$apt_lists_ok" == true && "$apt_ok" == true && "$policy_ok" == true ]]; t
             while IFS=$'\t' read -r package kind; do
                 [[ -n "$package" && ${pending_candidates[$package]+present} ]] || continue
                 case "$kind" in
-                    proxmox|security)
+                    proxmox | security)
                         candidate_kind["$package"]="$kind"
                         ;;
                     other)
@@ -252,7 +252,7 @@ if [[ "$apt_lists_ok" == true && "$apt_ok" == true && "$policy_ok" == true ]]; t
                         fi
                         ;;
                 esac
-            done <<< "$policy_rows"
+            done <<<"$policy_rows"
             for package in "${!pending_candidates[@]}"; do
                 if [[ -z "${candidate_kind[$package]:-}" ]]; then
                     policy_parsed_ok=false
@@ -326,7 +326,7 @@ validate_textfile_dir() {
         echo "Refusing Prometheus textfile directory with an unexpected owner" >&2
         return 1
     fi
-    if (( (8#$mode & 8#1022) != 0 )); then
+    if (((8#$mode & 8#1022) != 0)); then
         echo "Refusing writable or sticky Prometheus textfile directory" >&2
         return 1
     fi
@@ -348,7 +348,7 @@ exec 3>"$tmp" || exit 1
     echo '# HELP patch_gremlin_apt_lists_timestamp_seconds Effective Unix timestamp of the oldest validated APT release list or update stamp (0 when unavailable or invalid).'
     echo '# TYPE patch_gremlin_apt_lists_timestamp_seconds gauge'
     echo "patch_gremlin_apt_lists_timestamp_seconds $effective_lists_mtime"
-    if (( effective_lists_mtime > 0 )); then
+    if ((effective_lists_mtime > 0)); then
         echo '# HELP patch_gremlin_apt_lists_age_seconds Age in seconds since the effective APT release list or update stamp timestamp.'
         echo '# TYPE patch_gremlin_apt_lists_age_seconds gauge'
         echo "patch_gremlin_apt_lists_age_seconds $apt_lists_age"
@@ -359,7 +359,7 @@ exec 3>"$tmp" || exit 1
     echo '# HELP patch_gremlin_last_run_timestamp_seconds Unix timestamp of the last Patch Gremlin run.'
     echo '# TYPE patch_gremlin_last_run_timestamp_seconds gauge'
     echo "patch_gremlin_last_run_timestamp_seconds $last_run_epoch"
-    if (( collector_success == 1 )); then
+    if ((collector_success == 1)); then
         echo '# HELP patch_gremlin_pending_packages Number of pending upgradable packages by origin kind.'
         echo '# TYPE patch_gremlin_pending_packages gauge'
         printf 'patch_gremlin_pending_packages{kind="all"} %s\n' "$pending_all"

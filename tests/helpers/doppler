@@ -7,7 +7,7 @@
 # Records argv (never the token) and whether the token was present.
 
 cap="${STUB_CAPTURE_DIR:-/dev/null}"
-[[ -d "$cap" ]] && printf '%s\n' "$*" >> "$cap/doppler-argv"
+[[ -d "$cap" ]] && printf '%s\n' "$*" >>"$cap/doppler-argv"
 
 # Scripted failure with arbitrary text (used to prove the notifier never echoes it).
 if [[ -n "${STUB_DOPPLER_MSG:-}" ]]; then
@@ -23,7 +23,7 @@ if [[ -z "${DOPPLER_TOKEN:-}" ]]; then
     echo "Doppler Error: You must provide a token" >&2
     exit 1
 fi
-[[ -d "$cap" ]] && echo "token-present" >> "$cap/doppler-env"
+[[ -d "$cap" ]] && echo "token-present" >>"$cap/doppler-env"
 
 case "$1" in
     me) echo "service token ok" ;;
@@ -32,6 +32,7 @@ case "$1" in
             echo "https://discord.com/api/webhooks/1/abc"
         else
             exit 1
-        fi ;;
+        fi
+        ;;
     *) exit 1 ;;
 esac

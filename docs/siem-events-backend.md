@@ -3,11 +3,18 @@
 Set `ENABLE_EVENTS=true` to append one schema-1 JSON object per notifier run.
 `EVENTS_FILE` defaults to `/var/log/patch-gremlin/events.jsonl`, and
 `EVENTS_MAX_BYTES` defaults to `1048576` (valid range: `1` to `1073741824`,
-1 GiB). Setup pre-creates the `EVENTS_FILE` parent directory with mode `0750`
-(`root:root`) when missing, rejects untrusted ownership or group/world-writable
-or sticky directories, and refuses symlinked paths so systemd `ReadWritePaths=`
-never fails with `226/NAMESPACE`. At the cap, the current file moves to `.1`
-before the next event is written using no-follow directory-descriptor opens.
+1 GiB). Safe no-follow event writes and rotation require `python3`:
+`setup-unattended-upgrades.sh` installs `python3` when `ENABLE_EVENTS=true`
+(unless package installation is skipped) and validates that `python3` is
+available before completing setup. Setup pre-creates the `EVENTS_FILE` parent
+directory with mode `0750` (`root:root`) when missing, rejects `/` as the
+parent, rejects `.` or `..` path segments, rejects untrusted ownership or
+non-sticky group/world-writable ancestors (while permitting root-owned `gid 0`
+and Ubuntu's stock `root:syslog`/`adm` `/var/log`), rejects group/world-writable
+or sticky target directories, and refuses symlinked paths so systemd
+`ReadWritePaths=` never fails with `226/NAMESPACE`. At the cap, the current
+file moves to `.1` before the next event is written using no-follow
+directory-descriptor opens.
 
 Each object has stable keys: `schema`, `timestamp`, `host`, `status`,
 `upgraded_count`, `security_count`, `held_back_count`, `reboot_required`,

@@ -712,6 +712,105 @@ EOF
     [[ "$output" == *"EVENTS_MAX_BYTES"* ]]
 }
 
+@test "setup: refuses root '/' and dot path segments in PROMETHEUS_TEXTFILE_DIR and EVENTS_FILE" {
+    default_install ENABLE_PROMETHEUS=true PROMETHEUS_TEXTFILE_DIR=/
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"must not be '/'"* ]]
+    [ ! -e "$ROOTDIR/etc/systemd/system/patch-gremlin-prometheus.service" ]
+
+    default_install ENABLE_PROMETHEUS=true PROMETHEUS_TEXTFILE_DIR=///
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"must not be '/'"* ]]
+
+    default_install ENABLE_EVENTS=true EVENTS_FILE=/events.jsonl
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"must not be '/'"* ]]
+    [ ! -e "$ROOTDIR/etc/systemd/system/update-notifier.service" ]
+
+    default_install ENABLE_PROMETHEUS=true \
+        PROMETHEUS_TEXTFILE_DIR=/var/lib/./node_exporter/textfile_collector
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"path segments"* ]]
+
+    default_install ENABLE_PROMETHEUS=true \
+        PROMETHEUS_TEXTFILE_DIR=/var/lib/node_exporter/.
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"path segments"* ]]
+
+    default_install ENABLE_EVENTS=true \
+        EVENTS_FILE=/var/log/./patch-gremlin/events.jsonl
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"path segments"* ]]
+}
+
+@test "setup: refuses non-sticky group-writable ancestors while allowing sticky or stock /var/log" {
+    mkdir -p "$ROOTDIR/opt/untrusted"
+    if [[ $EUID -eq 0 ]]; then
+        chgrp 65534 "$ROOTDIR/opt/untrusted"
+    fi
+    chmod 775 "$ROOTDIR/opt/untrusted"
+    default_install ENABLE_EVENTS=true EVENTS_FILE=/opt/untrusted/patch-gremlin/events.jsonl
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"unsafe permissions"* ]]
+
+    # Sticky bit protects child entries in a group-writable ancestor.
+    chmod 1775 "$ROOTDIR/opt/untrusted"
+    default_install ENABLE_EVENTS=true EVENTS_FILE=/opt/untrusted/patch-gremlin/events.jsonl
+    [ "$status" -eq 0 ]
+
+    if [[ $EUID -eq 0 ]]; then
+        # Root-owned gid 0 group-writable ancestor is permitted.
+        mkdir -p "$ROOTDIR/opt/rootgrp"
+        chgrp 0 "$ROOTDIR/opt/rootgrp"
+        chmod 775 "$ROOTDIR/opt/rootgrp"
+        default_install ENABLE_EVENTS=true EVENTS_FILE=/opt/rootgrp/patch-gremlin/events.jsonl
+        [ "$status" -eq 0 ]
+
+        # Ubuntu stock root:adm (or root:syslog) /var/log is permitted as ancestor.
+        if getent group adm >/dev/null 2>&1; then
+            mkdir -p "$ROOTDIR/var/log"
+            chgrp adm "$ROOTDIR/var/log"
+            chmod 775 "$ROOTDIR/var/log"
+            default_install ENABLE_EVENTS=true EVENTS_FILE=/var/log/patch-gremlin/events.jsonl
+            [ "$status" -eq 0 ]
+        fi
+
+        # Non-stock group on /var/log is still refused.
+        mkdir -p "$ROOTDIR/var/log"
+        chgrp 65534 "$ROOTDIR/var/log"
+        chmod 775 "$ROOTDIR/var/log"
+        default_install ENABLE_EVENTS=true EVENTS_FILE=/var/log/patch-gremlin/events.jsonl
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"unsafe permissions"* ]]
+    fi
+}
+
+@test "setup: requires python3 when ENABLE_EVENTS=true" {
+    nopy_bin="$SANDBOX/nopy-bin"
+    mkdir -p "$nopy_bin"
+    for d in /usr/bin /bin; do
+        [[ -d "$d" ]] || continue
+        for tool in "$d"/*; do
+            [[ -x "$tool" ]] || continue
+            name="${tool##*/}"
+            [[ "$name" == python3* ]] && continue
+            [[ -e "$nopy_bin/$name" || -L "$nopy_bin/$name" ]] || ln -s "$tool" "$nopy_bin/$name"
+        done
+    done
+    run env PATH="$HELPERS:$nopy_bin" \
+        PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_NON_INTERACTIVE=true \
+        PATCH_GREMLIN_OS_TYPE=debian \
+        UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc \
+        ENABLE_EVENTS=true EVENTS_FILE=/var/log/patch-gremlin/events.jsonl \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --non-interactive
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"python3"* ]]
+    [ ! -e "$ROOTDIR/etc/systemd/system/update-notifier.service" ]
+}
+
 @test "setup: rejects insecure health-check URL and incomplete Pushover credentials" {
     default_install LOCAL_DISCORD_WEBHOOK= LOCAL_HEALTHCHECK_PING_URL=http://example.invalid/ping
     [ "$status" -ne 0 ]; [[ "$output" == *'must use HTTPS'* ]]

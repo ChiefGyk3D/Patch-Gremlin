@@ -40,12 +40,22 @@ EOF
 TARGET=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -q|--quiet)   TARGET="false" ;;
-        -v|--verbose) TARGET="true" ;;
-        -s|--show)    TARGET="show" ;;
-        -h|--help)    usage; exit 0 ;;
-        -V|--version) echo "patch-gremlin $PATCH_GREMLIN_VERSION"; exit 0 ;;
-        *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+        -q | --quiet) TARGET="false" ;;
+        -v | --verbose) TARGET="true" ;;
+        -s | --show) TARGET="show" ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        -V | --version)
+            echo "patch-gremlin $PATCH_GREMLIN_VERSION"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
     esac
     shift
 done
@@ -101,7 +111,10 @@ if [[ -z "$TARGET" ]]; then
     read -rp "Enter choice [1-3] (default: 1): " choice || choice=""
     case "$choice" in
         2) TARGET="true" ;;
-        3) echo "Cancelled."; exit 0 ;;
+        3)
+            echo "Cancelled."
+            exit 0
+            ;;
         *) TARGET="false" ;;
     esac
 fi
@@ -128,13 +141,16 @@ backup() {
 
 set_directive() {
     local file="$1" key="$2" value="$3" quoted="$4"
-    [[ -f "$file" ]] || { echo -e "${RED}✗${NC} $file not found"; return 1; }
+    [[ -f "$file" ]] || {
+        echo -e "${RED}✗${NC} $file not found"
+        return 1
+    }
     # Drop any commented-out copies so the active setting is unambiguous.
     sed -i "\\|^[[:space:]]*//[[:space:]]*${key}|d" "$file"
     if grep -q "^[[:space:]]*${key}" "$file"; then
         sed -i "s|^[[:space:]]*${key}[[:space:]]*\"[^\"]*\";|${key} ${quoted}${value}${quoted};|" "$file"
     else
-        echo "${key} ${quoted}${value}${quoted};" >> "$file"
+        echo "${key} ${quoted}${value}${quoted};" >>"$file"
     fi
     echo -e "${GREEN}✓${NC} $(basename "$file"): ${key} = ${value}"
 }

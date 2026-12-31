@@ -177,6 +177,31 @@ EOF
     EVENTS_FILE="$SANDBOX/sym-anc/leaf/events.jsonl" EVENTS_MAX_BYTES=1048576 write_event
     [ ! -e "$real_parent/events.jsonl" ]
 
+    # Symlinked ancestor with a missing leaf directory must NOT create the leaf in the target.
+    EVENTS_FILE="$SANDBOX/sym-anc/missing-leaf/events.jsonl" EVENTS_MAX_BYTES=1048576 write_event
+    [ ! -e "$SANDBOX/real-anc/missing-leaf" ]
+
+    # Non-sticky group-writable ancestor must be refused; sticky group-writable is permitted.
+    grp_anc="$SANDBOX/grp-anc"
+    mkdir -p "$grp_anc/leaf"
+    chmod 750 "$grp_anc/leaf"
+    if [[ $EUID -eq 0 ]]; then
+        chgrp 65534 "$grp_anc"
+    fi
+    chmod 775 "$grp_anc"
+    EVENTS_FILE="$grp_anc/leaf/events.jsonl" EVENTS_MAX_BYTES=1048576 write_event
+    [ ! -e "$grp_anc/leaf/events.jsonl" ]
+    chmod 1775 "$grp_anc"
+    EVENTS_FILE="$grp_anc/leaf/events.jsonl" EVENTS_MAX_BYTES=1048576 write_event
+    [ -f "$grp_anc/leaf/events.jsonl" ]
+
+    # Missing leaf directory under a valid ancestor is created safely with mode 750.
+    EVENTS_FILE="$SANDBOX/created-parent/created-leaf/events.jsonl" EVENTS_MAX_BYTES=1048576 write_event
+    [ -d "$SANDBOX/created-parent/created-leaf" ]
+    [ "$(stat -c '%a' "$SANDBOX/created-parent/created-leaf")" = "750" ]
+    [ -f "$SANDBOX/created-parent/created-leaf/events.jsonl" ]
+    [ "$(stat -c '%a' "$SANDBOX/created-parent/created-leaf/events.jsonl")" = "600" ]
+
     # Oversized EVENTS_MAX_BYTES (2^64) must fall back to default 1048576, not wrap to 0.
     cap_dir="$SANDBOX/cap-events"; mkdir -p "$cap_dir"; chmod 750 "$cap_dir"
     EVENTS_FILE="$cap_dir/events.jsonl" EVENTS_MAX_BYTES=18446744073709551616 write_event

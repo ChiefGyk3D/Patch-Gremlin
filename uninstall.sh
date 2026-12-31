@@ -17,14 +17,17 @@ NON_INTERACTIVE="${PATCH_GREMLIN_NON_INTERACTIVE:-false}"
 REMOVE_UPDATE_SYSTEM="${REMOVE_UPDATE_SYSTEM:-false}"
 KEEP_BACKUPS="${KEEP_BACKUPS:-true}"
 
-p()   { printf '%s%s' "$PG_ROOT" "$1"; }
+p() { printf '%s%s' "$PG_ROOT" "$1"; }
 say() { echo -e "$*"; }
-ok()  { echo -e "  ${GREEN}✓${NC} $*"; }
-die() { echo -e "${RED}Error: $*${NC}" >&2; exit 1; }
+ok() { echo -e "  ${GREEN}✓${NC} $*"; }
+die() {
+    echo -e "${RED}Error: $*${NC}" >&2
+    exit 1
+}
 
 run_systemctl() {
     if [[ -n "$PG_ROOT" ]]; then
-        echo "systemctl $*" >> "$PG_ROOT/systemctl.log"
+        echo "systemctl $*" >>"$PG_ROOT/systemctl.log"
         return 0
     fi
     systemctl "$@" 2>/dev/null || true
@@ -50,12 +53,22 @@ EOF
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -a|--all)             REMOVE_UPDATE_SYSTEM=true ;;
-        -y|--non-interactive) NON_INTERACTIVE=true ;;
-        --purge-backups)      KEEP_BACKUPS=false ;;
-        -h|--help)            usage; exit 0 ;;
-        -V|--version)         echo "patch-gremlin $PATCH_GREMLIN_VERSION"; exit 0 ;;
-        *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+        -a | --all) REMOVE_UPDATE_SYSTEM=true ;;
+        -y | --non-interactive) NON_INTERACTIVE=true ;;
+        --purge-backups) KEEP_BACKUPS=false ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        -V | --version)
+            echo "patch-gremlin $PATCH_GREMLIN_VERSION"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
     esac
     shift
 done
@@ -74,7 +87,10 @@ if [[ "$NON_INTERACTIVE" != "true" && -t 0 ]]; then
     read -rp "Enter choice [1-3] (default: 1): " choice || choice=""
     case "$choice" in
         2) REMOVE_UPDATE_SYSTEM=true ;;
-        3) echo "Cancelled."; exit 0 ;;
+        3)
+            echo "Cancelled."
+            exit 0
+            ;;
     esac
 fi
 
@@ -85,41 +101,41 @@ run_systemctl stop update-notifier.service
 
 say "${YELLOW}Removing units, hooks and scripts...${NC}"
 rm -f "$(p /etc/systemd/system/update-notifier.service)" \
-      "$(p /etc/systemd/system/update-notifier.timer)"
+    "$(p /etc/systemd/system/update-notifier.timer)"
 
 # Drop-ins and hooks, current and legacy.
 # dnf5-automatic ships its own unit names, so an install on Fedora 41+ leaves
 # drop-ins under dnf5-automatic.*; remove both spellings.
 rm -f "$(p /etc/systemd/system/apt-daily-upgrade.service.d/patch-gremlin.conf)" \
-      "$(p /etc/systemd/system/dnf-automatic.service.d/patch-gremlin.conf)" \
-      "$(p /etc/systemd/system/dnf5-automatic.service.d/patch-gremlin.conf)" \
-      "$(p /etc/systemd/system/yum-cron.service.d/patch-gremlin.conf)" \
-      "$(p /etc/apt/apt.conf.d/99patch-gremlin-notification)" \
-      "$(p /etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox)" \
-      "$(p /etc/apt/apt.conf.d/52patch-gremlin-proxmox)" \
-      "$(p /etc/needrestart/conf.d/99zz-patch-gremlin-proxmox.conf)" \
-      "$(p /usr/local/libexec/patch-gremlin-proxmox-lock)"
+    "$(p /etc/systemd/system/dnf-automatic.service.d/patch-gremlin.conf)" \
+    "$(p /etc/systemd/system/dnf5-automatic.service.d/patch-gremlin.conf)" \
+    "$(p /etc/systemd/system/yum-cron.service.d/patch-gremlin.conf)" \
+    "$(p /etc/apt/apt.conf.d/99patch-gremlin-notification)" \
+    "$(p /etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox)" \
+    "$(p /etc/apt/apt.conf.d/52patch-gremlin-proxmox)" \
+    "$(p /etc/needrestart/conf.d/99zz-patch-gremlin-proxmox.conf)" \
+    "$(p /usr/local/libexec/patch-gremlin-proxmox-lock)"
 # Only our own drop-in goes; the directories may hold other admins' files, so
 # they are removed only if they end up empty.
 rm -f "$(p /etc/systemd/system/apt-daily-upgrade.timer.d/patch-gremlin.conf)" \
-      "$(p /etc/systemd/system/dnf-automatic.timer.d/patch-gremlin.conf)" \
-      "$(p /etc/systemd/system/dnf5-automatic.timer.d/patch-gremlin.conf)"
+    "$(p /etc/systemd/system/dnf-automatic.timer.d/patch-gremlin.conf)" \
+    "$(p /etc/systemd/system/dnf5-automatic.timer.d/patch-gremlin.conf)"
 for d in /etc/systemd/system/apt-daily-upgrade.timer.d \
-         /etc/systemd/system/dnf-automatic.timer.d \
-         /etc/systemd/system/dnf5-automatic.timer.d \
-         /etc/systemd/system/apt-daily-upgrade.service.d \
-         /etc/systemd/system/dnf-automatic.service.d \
-         /etc/systemd/system/dnf5-automatic.service.d \
-         /etc/systemd/system/yum-cron.service.d \
-         /etc/systemd/system/update-notifier.service.d; do
+    /etc/systemd/system/dnf-automatic.timer.d \
+    /etc/systemd/system/dnf5-automatic.timer.d \
+    /etc/systemd/system/apt-daily-upgrade.service.d \
+    /etc/systemd/system/dnf-automatic.service.d \
+    /etc/systemd/system/dnf5-automatic.service.d \
+    /etc/systemd/system/yum-cron.service.d \
+    /etc/systemd/system/update-notifier.service.d; do
     rmdir "$(p "$d")" 2>/dev/null || true
 done
 
 rm -f "$(p /usr/local/bin/update-notifier.sh)" \
-      "$(p /usr/local/bin/patch-gremlin-health-check.sh)" \
-      "$(p /usr/local/bin/patch-gremlin-dnf-hook.sh)" \
-      "$(p /usr/local/bin/nagios-check.sh)" \
-      "$(p /usr/local/bin/prometheus-exporter.sh)"
+    "$(p /usr/local/bin/patch-gremlin-health-check.sh)" \
+    "$(p /usr/local/bin/patch-gremlin-dnf-hook.sh)" \
+    "$(p /usr/local/bin/nagios-check.sh)" \
+    "$(p /usr/local/bin/prometheus-exporter.sh)"
 
 say "${YELLOW}Removing configuration and state...${NC}"
 rm -rf "$(p /etc/update-notifier)" "$(p /var/lib/patch-gremlin)"
@@ -150,8 +166,8 @@ if [[ "$REMOVE_UPDATE_SYSTEM" == "true" ]]; then
         fi
     fi
     rm -f "$(p /etc/apt/apt.conf.d/50unattended-upgrades)" \
-          "$(p /etc/apt/apt.conf.d/20auto-upgrades)" \
-          "$(p /etc/dnf/automatic.conf)"
+        "$(p /etc/apt/apt.conf.d/20auto-upgrades)" \
+        "$(p /etc/dnf/automatic.conf)"
     say "${RED}Warning: automatic updates are now disabled on this host.${NC}"
 else
     say "${YELLOW}Restoring pre-Patch-Gremlin configuration...${NC}"
@@ -166,8 +182,8 @@ else
     }
     if [[ -d "$backup_dir" ]]; then
         restore 50unattended-upgrades /etc/apt/apt.conf.d/50unattended-upgrades
-        restore 20auto-upgrades       /etc/apt/apt.conf.d/20auto-upgrades
-        restore automatic.conf        /etc/dnf/automatic.conf
+        restore 20auto-upgrades /etc/apt/apt.conf.d/20auto-upgrades
+        restore automatic.conf /etc/dnf/automatic.conf
     fi
     run_systemctl enable apt-daily-upgrade.timer
     run_systemctl start apt-daily-upgrade.timer
