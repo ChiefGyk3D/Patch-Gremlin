@@ -281,3 +281,38 @@ run_precheck() {
     [[ "$output" == *"PVE_ROOT=/etc/pve"* ]]
     [[ "$output" == *"COROSYNC_CONF=/etc/corosync/corosync.conf"* ]]
 }
+
+@test "precheck: blocks when a separately configured /boot mount in fstab is unmounted" {
+    fstab="$SANDBOX/fstab"
+    mounts="$SANDBOX/mounts"
+    cat > "$fstab" <<EOF
+UUID=root-1 / ext4 defaults 0 1
+UUID=boot-1 $SANDBOX/bootfs// ext4 defaults 0 2
+EOF
+    cat > "$mounts" <<'EOF'
+/dev/sda2 / ext4 rw,relatime 0 0
+EOF
+
+    run_precheck PATCH_GREMLIN_FSTAB_FILE="$fstab" PATCH_GREMLIN_MOUNTS_FILE="$mounts"
+    [ "$status" -ne 0 ]
+    grep -Fxq 'precheck_status=blocked' "$SANDBOX/state/precheck"
+    grep -Fq 'configured in fstab as a separate mount but is not mounted' "$SANDBOX/state/precheck"
+
+    # Once mounted, the precheck passes cleanly.
+    printf '/dev/sda1 %s ext4 rw,relatime 0 0\n' "$SANDBOX/bootfs" >> "$mounts"
+    run_precheck PATCH_GREMLIN_FSTAB_FILE="$fstab" PATCH_GREMLIN_MOUNTS_FILE="$mounts"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'precheck_status=ok' "$SANDBOX/state/precheck"
+
+    # An fstab with only / and /boot/efi (no separate /boot) does not false-positive.
+    cat > "$fstab" <<EOF
+UUID=root-1 / ext4 defaults 0 1
+UUID=efi-1 $SANDBOX/bootfs/efi vfat defaults 0 2
+EOF
+    cat > "$mounts" <<'EOF'
+/dev/sda2 / ext4 rw,relatime 0 0
+EOF
+    run_precheck PATCH_GREMLIN_FSTAB_FILE="$fstab" PATCH_GREMLIN_MOUNTS_FILE="$mounts"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'precheck_status=ok' "$SANDBOX/state/precheck"
+}

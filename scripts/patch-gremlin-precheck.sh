@@ -33,6 +33,16 @@ normalize_path() {
     printf '%s' "${out:-/}"
 }
 
+BOOT_FS_CANON="$(normalize_path "$BOOT_FS")"
+if [[ -n "${PATCH_GREMLIN_FSTAB_FILE+x}" ]]; then
+    FSTAB_FILE="$PATCH_GREMLIN_FSTAB_FILE"
+elif [[ "$BOOT_FS_CANON" != "/boot" ]]; then
+    FSTAB_FILE=""
+else
+    FSTAB_FILE="/etc/fstab"
+fi
+MOUNTS_FILE="${PATCH_GREMLIN_MOUNTS_FILE:-/proc/mounts}"
+
 PVE_ROOT="$(normalize_path "${PATCH_GREMLIN_PVE_ROOT:-/etc/pve}")"
 PVE_VERSION_BIN="${PATCH_GREMLIN_PVE_VERSION_BIN:-/usr/bin/pveversion}"
 if [[ -n "${PATCH_GREMLIN_COROSYNC_CONF+x}" ]]; then
@@ -211,6 +221,57 @@ add_failure() {
     FAILURES+=("$1")
 }
 
+check_boot_mount() {
+    local target="$1" configured="" mounted=""
+    [[ -n "$FSTAB_FILE" ]] || return 0
+    if [[ ! -e "$FSTAB_FILE" ]]; then
+        return 0
+    fi
+    if [[ ! -r "$FSTAB_FILE" ]]; then
+        add_failure "cannot read fstab to verify /boot mount"
+        return 1
+    fi
+    if ! configured="$(awk -v target="$target" '
+        /^[[:space:]]*#/ || NF < 4 { next }
+        {
+            mp = $2
+            gsub(/\/+/, "/", mp)
+            if (mp != "/") sub(/\/$/, "", mp)
+            if (mp == target) {
+                print "yes"
+                exit 0
+            }
+        }
+    ' "$FSTAB_FILE" 2>/dev/null)"; then
+        add_failure "cannot parse fstab to verify /boot mount"
+        return 1
+    fi
+    [[ "$configured" == "yes" ]] || return 0
+    if [[ ! -r "$MOUNTS_FILE" ]]; then
+        add_failure "cannot read mounts table to verify /boot mount"
+        return 1
+    fi
+    if ! mounted="$(awk -v target="$target" '
+        NF >= 2 {
+            mp = $2
+            gsub(/\/+/, "/", mp)
+            if (mp != "/") sub(/\/$/, "", mp)
+            if (mp == target) {
+                print "yes"
+                exit 0
+            }
+        }
+    ' "$MOUNTS_FILE" 2>/dev/null)"; then
+        add_failure "cannot parse mounts table to verify /boot mount"
+        return 1
+    fi
+    if [[ "$mounted" != "yes" ]]; then
+        add_failure "/boot is configured in fstab as a separate mount but is not mounted"
+        return 1
+    fi
+    return 0
+}
+
 check_fs_space() {
     local label="$1" path="$2" min_mib="$3" df_out avail df_rc=0
     if [[ ! -d "$path" ]]; then
@@ -346,13 +407,19 @@ main() {
             resolved_boot="$(realpath -e -- "$BOOT_FS" 2>/dev/null || true)"
             if [[ -z "$resolved_boot" || ! -d "$resolved_boot" ]]; then
                 add_failure "/boot symlink target is missing or not a directory"
-            else
-                check_fs_space "/boot" "$resolved_boot" "$MIN_BOOT_MIB"
+            elif check_boot_mount "$BOOT_FS_CANON"; then
+                if [[ "$resolved_boot" == "$BOOT_FS_CANON" ]] || check_boot_mount "$resolved_boot"; then
+                    check_fs_space "/boot" "$resolved_boot" "$MIN_BOOT_MIB"
+                fi
             fi
         elif [[ -d "$BOOT_FS" ]]; then
-            check_fs_space "/boot" "$BOOT_FS" "$MIN_BOOT_MIB"
+            if check_boot_mount "$BOOT_FS_CANON"; then
+                check_fs_space "/boot" "$BOOT_FS" "$MIN_BOOT_MIB"
+            fi
         elif [[ -e "$BOOT_FS" ]]; then
             add_failure "/boot exists but is not a directory"
+        else
+            check_boot_mount "$BOOT_FS_CANON" || true
         fi
 
         check_dpkg_audit
