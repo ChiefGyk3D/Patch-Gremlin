@@ -336,13 +336,16 @@ detect_proxmox_host() {
     PROXMOX_DETECTED="no"
     PROXMOX_PROBE_ERR=""
     if [[ -n "${PATCH_GREMLIN_PVE_VERSION_BIN+x}" ]]; then
-        if [[ -n "$PATCH_GREMLIN_PVE_VERSION_BIN" && -x "$PATCH_GREMLIN_PVE_VERSION_BIN" ]]; then
+        if [[ -n "$PATCH_GREMLIN_PVE_VERSION_BIN" && -f "$PATCH_GREMLIN_PVE_VERSION_BIN" && -x "$PATCH_GREMLIN_PVE_VERSION_BIN" ]]; then
             PROXMOX_DETECTED="yes"
+        else
+            PROXMOX_DETECTED="indeterminate"
+            PROXMOX_PROBE_ERR="PATCH_GREMLIN_PVE_VERSION_BIN is empty or not executable"
         fi
         return 0
     fi
     if [[ -n "$PG_ROOT" ]]; then
-        if [[ -x "$(p /usr/bin/pveversion)" ]]; then
+        if [[ -f "$(p /usr/bin/pveversion)" && -x "$(p /usr/bin/pveversion)" ]]; then
             PROXMOX_DETECTED="yes"
             return 0
         fi
@@ -351,7 +354,7 @@ detect_proxmox_host() {
         fi
         return 0
     fi
-    if [[ -x /usr/bin/pveversion ]]; then
+    if [[ -f /usr/bin/pveversion && -x /usr/bin/pveversion ]]; then
         PROXMOX_DETECTED="yes"
         return 0
     fi

@@ -90,9 +90,9 @@ through `ExecStartPre=` before `unattended-upgrades` applies packages:
 - Verifies free space on `/` (default `PATCH_GREMLIN_MIN_ROOT_MIB=2048`, 2 GiB)
   and `/boot` when present (default `PATCH_GREMLIN_MIN_BOOT_MIB=200`, 200 MiB).
 - Runs `dpkg --audit` and fails closed on any non-zero exit or non-empty output.
-- On clustered Proxmox nodes (when `/etc/pve/corosync.conf` or
-  `/etc/corosync/corosync.conf` exists), runs `pvecm status` and requires
-  `Quorate: Yes`.
+- On clustered Proxmox nodes (when `/etc/pve/corosync.conf` exists, or when
+  `/etc/corosync/corosync.conf` exists on a confirmed Proxmox VE host), runs
+  `pvecm status` and requires `Quorate: Yes`.
 
 The check atomically writes `/var/lib/patch-gremlin/precheck` (mode `0600`,
 symlink-safe) with `precheck_status=ok|blocked`, `precheck_reason=...`,

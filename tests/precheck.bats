@@ -226,3 +226,38 @@ run_precheck() {
     grep -Fq 'timeout command not found' "$SANDBOX/state/precheck"
     [ ! -e "$SANDBOX/systemctl.log" ]
 }
+
+@test "precheck: ignores /etc/corosync/corosync.conf on non-Proxmox Debian hosts" {
+    # Build a PATH without pvecm to simulate a non-Proxmox Corosync/Pacemaker host.
+    nonpve_bin="$SANDBOX/nonpve-bin"
+    mkdir -p "$nonpve_bin"
+    for b in bash timeout date tr sed cut awk stat id mktemp chmod mv rm mkdir install realpath grep logger; do
+        p="$(command -v "$b" 2>/dev/null || true)"
+        [[ -n "$p" ]] && ln -sf "$p" "$nonpve_bin/$b"
+    done
+    cp "$FAKEBIN/df" "$FAKEBIN/dpkg" "$FAKEBIN/systemctl" "$nonpve_bin/"
+    : > "$SANDBOX/nonpve-corosync.conf"
+
+    run env PATH="$nonpve_bin" \
+        STUB_SYSTEMCTL_LOG="$SANDBOX/systemctl.log" \
+        PATCH_GREMLIN_STATE_DIR="$SANDBOX/state" \
+        PATCH_GREMLIN_RUN_DIR="$SANDBOX/run" \
+        PATCH_GREMLIN_ROOT_FS="$SANDBOX/rootfs" \
+        PATCH_GREMLIN_BOOT_FS="$SANDBOX/bootfs" \
+        PATCH_GREMLIN_PVE_ROOT="$SANDBOX/no-pve-dir" \
+        PATCH_GREMLIN_PVE_VERSION_BIN="$SANDBOX/no-pveversion" \
+        PATCH_GREMLIN_COROSYNC_CONF="$SANDBOX/nonpve-corosync.conf" \
+        PATCH_GREMLIN_FORCE_SYSTEMCTL=true \
+        bash "$REPO_ROOT/scripts/patch-gremlin-precheck.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'precheck_status=ok' "$SANDBOX/state/precheck"
+    grep -Fxq 'quorum_status=na' "$SANDBOX/state/precheck"
+    grep -Fxq 'quorum_ok=na' "$SANDBOX/state/precheck"
+
+    # When /etc/pve exists (pmxcfs unmounted on a Proxmox host), /etc/corosync/corosync.conf still fails closed.
+    run_precheck PATCH_GREMLIN_COROSYNC_CONF="$SANDBOX/nonpve-corosync.conf" STUB_PVECM_RC=1
+    [ "$status" -ne 0 ]
+    grep -Fxq 'precheck_status=blocked' "$SANDBOX/state/precheck"
+    grep -Fxq 'quorum_status=lost' "$SANDBOX/state/precheck"
+    grep -Fxq 'quorum_ok=0' "$SANDBOX/state/precheck"
+}

@@ -40,5 +40,5 @@ direct `PUSHOVER_MODE`, `PUSHOVER_QUIET_ON_NO_CHANGE`, and `PUSHOVER_DEVICE`
 environment variables. Doppler name overrides are
 `DOPPLER_PUSHOVER_TOKEN_SECRET`, `DOPPLER_PUSHOVER_USER_SECRET`, and
 `DOPPLER_PUSHOVER_DEVICE_SECRET`. Messages are limited to 1024 characters.
-Credentials are form encoded in a mode-600 payload file wiped on EXIT and never
+Credentials are form encoded in a mode-600 payload file removed on EXIT and never
 appear in curl arguments or logs.

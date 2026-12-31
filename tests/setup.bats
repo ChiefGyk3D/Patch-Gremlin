@@ -1156,3 +1156,42 @@ EOF
     [ "$status" -eq 0 ]
     [ -f "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
 }
+
+@test "setup: fails closed when PATCH_GREMLIN_PVE_VERSION_BIN override is empty or non-executable" {
+    install_debian PATCH_GREMLIN_PVE_VERSION_BIN="" \
+        UPDATE_TYPE=all UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=true \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"indeterminate"* ]]
+    [[ "$output" == *"PATCH_GREMLIN_PVE_VERSION_BIN"* ]]
+    [ ! -e "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
+
+    install_debian PATCH_GREMLIN_PVE_VERSION_BIN="$SANDBOX/nonexistent-pveversion" \
+        UPDATE_TYPE=all UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=true \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"indeterminate"* ]]
+    [ ! -e "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
+
+    # Explicit --profile proxmox or PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true succeeds cleanly.
+    run env PATH="$HELPERS:$PATH" PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_OS_TYPE=debian PATCH_GREMLIN_PVE_VERSION_BIN="" \
+        UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --non-interactive --profile proxmox
+    [ "$status" -eq 0 ]
+    [ -f "$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox" ]
+
+    ROOTDIR="$(mktemp -d "$BATS_TEST_TMPDIR/pve-bin-override.XXXXXX")"
+    export ROOTDIR
+    install_debian PATCH_GREMLIN_PVE_VERSION_BIN="" \
+        PATCH_GREMLIN_ALLOW_DEFAULT_ON_PROXMOX=true \
+        UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
+    [ "$status" -eq 0 ]
+    [ -f "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
+}
