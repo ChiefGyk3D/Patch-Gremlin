@@ -515,7 +515,7 @@ set -euo pipefail
 
 normalize_path() {
     local raw="$1" out
-    out="$(realpath -m -- "$raw" 2>/dev/null || printf '%s' "$raw")"
+    out="$(realpath -ms -- "$raw" 2>/dev/null || printf '%s' "$raw")"
     while [[ "$out" == *//* ]]; do
         out="${out//\/\//\/}"
     done

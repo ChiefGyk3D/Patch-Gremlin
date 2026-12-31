@@ -315,4 +315,29 @@ EOF
     run_precheck PATCH_GREMLIN_FSTAB_FILE="$fstab" PATCH_GREMLIN_MOUNTS_FILE="$mounts"
     [ "$status" -eq 0 ]
     grep -Fxq 'precheck_status=ok' "$SANDBOX/state/precheck"
+
+    # Symlinked /boot pointing to another dir: fstab lists the symlink path, must verify canonical target is mounted.
+    real_boot_target="$SANDBOX/srv-boot"
+    mkdir -p "$real_boot_target"
+    boot_link="$SANDBOX/boot-link"
+    ln -s "$real_boot_target" "$boot_link"
+    cat > "$fstab" <<EOF
+UUID=root-1 / ext4 defaults 0 1
+UUID=boot-1 $boot_link ext4 defaults 0 2
+EOF
+    cat > "$mounts" <<'EOF'
+/dev/sda2 / ext4 rw,relatime 0 0
+EOF
+    run_precheck PATCH_GREMLIN_BOOT_FS="$boot_link" \
+        PATCH_GREMLIN_FSTAB_FILE="$fstab" PATCH_GREMLIN_MOUNTS_FILE="$mounts"
+    [ "$status" -ne 0 ]
+    grep -Fxq 'precheck_status=blocked' "$SANDBOX/state/precheck"
+    grep -Fq 'configured in fstab as a separate mount but is not mounted' "$SANDBOX/state/precheck"
+
+    # Once canonical target is mounted, symlinked /boot passes cleanly.
+    printf '/dev/sda1 %s ext4 rw,relatime 0 0\n' "$real_boot_target" >> "$mounts"
+    run_precheck PATCH_GREMLIN_BOOT_FS="$boot_link" \
+        PATCH_GREMLIN_FSTAB_FILE="$fstab" PATCH_GREMLIN_MOUNTS_FILE="$mounts"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'precheck_status=ok' "$SANDBOX/state/precheck"
 }

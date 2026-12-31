@@ -23,7 +23,7 @@ ROOT_FS="${PATCH_GREMLIN_ROOT_FS:-/}"
 BOOT_FS="${PATCH_GREMLIN_BOOT_FS:-/boot}"
 normalize_path() {
     local raw="$1" out
-    out="$(realpath -m -- "$raw" 2>/dev/null || printf '%s' "$raw")"
+    out="$(realpath -ms -- "$raw" 2>/dev/null || printf '%s' "$raw")"
     while [[ "$out" == *//* ]]; do
         out="${out//\/\//\/}"
     done
@@ -33,10 +33,10 @@ normalize_path() {
     printf '%s' "${out:-/}"
 }
 
-BOOT_FS_CANON="$(normalize_path "$BOOT_FS")"
+BOOT_FS_LEXICAL="$(normalize_path "$BOOT_FS")"
 if [[ -n "${PATCH_GREMLIN_FSTAB_FILE+x}" ]]; then
     FSTAB_FILE="$PATCH_GREMLIN_FSTAB_FILE"
-elif [[ "$BOOT_FS_CANON" != "/boot" ]]; then
+elif [[ "$BOOT_FS_LEXICAL" != "/boot" ]]; then
     FSTAB_FILE=""
 else
     FSTAB_FILE="/etc/fstab"
@@ -222,7 +222,7 @@ add_failure() {
 }
 
 check_boot_mount() {
-    local target="$1" configured="" mounted=""
+    local fstab_target="$1" mount_target="${2:-$1}" configured="" mounted=""
     [[ -n "$FSTAB_FILE" ]] || return 0
     if [[ ! -e "$FSTAB_FILE" ]]; then
         return 0
@@ -231,13 +231,13 @@ check_boot_mount() {
         add_failure "cannot read fstab to verify /boot mount"
         return 1
     fi
-    if ! configured="$(awk -v target="$target" '
+    if ! configured="$(awk -v t1="$fstab_target" -v t2="$mount_target" '
         /^[[:space:]]*#/ || NF < 4 { next }
         {
             mp = $2
             gsub(/\/+/, "/", mp)
             if (mp != "/") sub(/\/$/, "", mp)
-            if (mp == target) {
+            if (mp == t1 || mp == t2) {
                 print "yes"
                 exit 0
             }
@@ -251,7 +251,7 @@ check_boot_mount() {
         add_failure "cannot read mounts table to verify /boot mount"
         return 1
     fi
-    if ! mounted="$(awk -v target="$target" '
+    if ! mounted="$(awk -v target="$mount_target" '
         NF >= 2 {
             mp = $2
             gsub(/\/+/, "/", mp)
@@ -407,19 +407,19 @@ main() {
             resolved_boot="$(realpath -e -- "$BOOT_FS" 2>/dev/null || true)"
             if [[ -z "$resolved_boot" || ! -d "$resolved_boot" ]]; then
                 add_failure "/boot symlink target is missing or not a directory"
-            elif check_boot_mount "$BOOT_FS_CANON"; then
-                if [[ "$resolved_boot" == "$BOOT_FS_CANON" ]] || check_boot_mount "$resolved_boot"; then
-                    check_fs_space "/boot" "$resolved_boot" "$MIN_BOOT_MIB"
-                fi
+            elif check_boot_mount "$BOOT_FS_LEXICAL" "$resolved_boot"; then
+                check_fs_space "/boot" "$resolved_boot" "$MIN_BOOT_MIB"
             fi
         elif [[ -d "$BOOT_FS" ]]; then
-            if check_boot_mount "$BOOT_FS_CANON"; then
+            local resolved_boot_dir
+            resolved_boot_dir="$(realpath -e -- "$BOOT_FS" 2>/dev/null || printf '%s' "$BOOT_FS_LEXICAL")"
+            if check_boot_mount "$BOOT_FS_LEXICAL" "$resolved_boot_dir"; then
                 check_fs_space "/boot" "$BOOT_FS" "$MIN_BOOT_MIB"
             fi
         elif [[ -e "$BOOT_FS" ]]; then
             add_failure "/boot exists but is not a directory"
         else
-            check_boot_mount "$BOOT_FS_CANON" || true
+            check_boot_mount "$BOOT_FS_LEXICAL" "$BOOT_FS_LEXICAL" || true
         fi
 
         check_dpkg_audit
