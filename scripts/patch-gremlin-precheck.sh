@@ -22,10 +22,12 @@ FALLBACK_PRECHECK_FILE="${RUN_DIR}/precheck"
 ROOT_FS="${PATCH_GREMLIN_ROOT_FS:-/}"
 BOOT_FS="${PATCH_GREMLIN_BOOT_FS:-/boot}"
 PVE_ROOT="${PATCH_GREMLIN_PVE_ROOT:-/etc/pve}"
+PVE_ROOT="${PVE_ROOT%/}"
+[[ -n "$PVE_ROOT" ]] || PVE_ROOT="/"
 PVE_VERSION_BIN="${PATCH_GREMLIN_PVE_VERSION_BIN:-/usr/bin/pveversion}"
 if [[ -n "${PATCH_GREMLIN_COROSYNC_CONF+x}" ]]; then
     COROSYNC_CONF="$PATCH_GREMLIN_COROSYNC_CONF"
-elif [[ -n "${PATCH_GREMLIN_PVE_ROOT+x}" ]]; then
+elif [[ "$PVE_ROOT" != "/etc/pve" ]]; then
     COROSYNC_CONF=""
 else
     COROSYNC_CONF="/etc/corosync/corosync.conf"
@@ -282,7 +284,7 @@ check_proxmox_quorum() {
     pvecm_out="$(run_bounded pvecm status 2>&1)"
     pvecm_rc=$?
     set -e
-    if ((pvecm_rc == 0)) && printf '%s\n' "$pvecm_out" | grep -Eq '^[[:space:]]*Quorate:[[:space:]]+Yes[[:space:]]*$'; then
+    if ((pvecm_rc == 0)) && grep -Eq '^[[:space:]]*Quorate:[[:space:]]+Yes[[:space:]]*$' <<<"$pvecm_out"; then
         QUORUM_STATUS="ok"
         QUORUM_OK="1"
     else

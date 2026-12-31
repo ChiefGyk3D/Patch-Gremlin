@@ -1252,3 +1252,55 @@ EOF
     grep -Fxq 'Unattended-Upgrade::Automatic-Reboot-Time "03:30";' \
         "$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox"
 }
+
+@test "setup: proxmox lock release does not remove another systemd invocation's lock on the same host" {
+    stage_proxmox_lock_helper
+    lock="$ROOTDIR/usr/local/libexec/patch-gremlin-proxmox-lock"
+    cluster_root="$(mktemp -d "$BATS_TEST_TMPDIR/same-host-lock.XXXXXX")"
+    run_root="$(mktemp -d "$BATS_TEST_TMPDIR/same-host-run.XXXXXX")"
+    mkdir -p "$cluster_root/priv"
+    : > "$cluster_root/corosync.conf"
+
+    # Invocation A acquires the lock.
+    run env PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a INVOCATION_ID=inv-aaaa \
+        PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$run_root" \
+        "$lock" acquire
+    [ "$status" -eq 0 ]
+    owner_a="$(cat "$cluster_root/priv/patch-gremlin-upgrade.lock/owner")"
+    [[ "$owner_a" == node-a:inv-aaaa:* ]]
+
+    # Invocation B on the same host fails acquire; its ExecStopPost release must NOT delete A's lock.
+    run env PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a INVOCATION_ID=inv-bbbb \
+        PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$run_root" \
+        "$lock" acquire
+    [ "$status" -ne 0 ]
+    run env PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a INVOCATION_ID=inv-bbbb \
+        PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$run_root" \
+        "$lock" release
+    [ "$status" -eq 0 ]
+    [ -d "$cluster_root/priv/patch-gremlin-upgrade.lock" ]
+    [ "$(cat "$cluster_root/priv/patch-gremlin-upgrade.lock/owner")" = "$owner_a" ]
+
+    # Invocation A can still release its own lock cleanly.
+    run env PATH="$HELPERS:$PATH" STUB_HOSTNAME=node-a INVOCATION_ID=inv-aaaa \
+        PATCH_GREMLIN_PVE_ROOT="$cluster_root" PATCH_GREMLIN_RUN_ROOT="$run_root" \
+        "$lock" release
+    [ "$status" -eq 0 ]
+    [ ! -e "$cluster_root/priv/patch-gremlin-upgrade.lock" ]
+}
+
+@test "setup: --update-only refreshes installed Prometheus textfile collector without ENABLE_PROMETHEUS" {
+    default_install ENABLE_PROMETHEUS=true
+    [ "$status" -eq 0 ]
+    collector="$ROOTDIR/usr/local/bin/patch-gremlin-prometheus-textfile.sh"
+    [ -x "$collector" ]
+    printf '#!/bin/bash\necho stale-collector\n' > "$collector"
+
+    run env PATH="$HELPERS:$PATH" PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_OS_TYPE=debian \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --update-only
+    [ "$status" -eq 0 ]
+    ! grep -q 'stale-collector' "$collector"
+    grep -q 'patch_gremlin_precheck_ok' "$collector"
+    grep -q 'patch_gremlin_reboot_required_since_timestamp_seconds' "$collector"
+}

@@ -490,13 +490,13 @@ verify_proxmox_apt_policy() {
     origins="$(printf '%s\n' "$allowed" | sed -n 's/^Unattended-Upgrade::Origins-Pattern::[^ ]* "\(.*\)";$/\1/p')"
     [[ "$origins" == $'origin=Debian,codename=${distro_codename}-security,label=Debian-Security\norigin=Debian,codename=${distro_codename}-security' ]] ||
         die "effective unattended-upgrades origins are not limited to Debian security"
-    printf '%s\n' "$dump" | grep -Fxq 'Unattended-Upgrade::Automatic-Reboot "false";' ||
+    grep -Fxq 'Unattended-Upgrade::Automatic-Reboot "false";' <<<"$dump" ||
         die "effective unattended-upgrades policy permits automatic reboot"
-    printf '%s\n' "$dump" | grep -Fxq 'APT::Get::AllowUnauthenticated "false";' ||
+    grep -Fxq 'APT::Get::AllowUnauthenticated "false";' <<<"$dump" ||
         die "effective APT policy permits unauthenticated packages"
     local pattern
     for pattern in 'pve-*' 'proxmox-*' 'libpve-*' 'corosync*' 'ceph*' 'qemu-*' 'zfs*'; do
-        printf '%s\n' "$dump" | grep -Fxq "Unattended-Upgrade::Package-Blacklist:: \"${pattern}\";" ||
+        grep -Fxq "Unattended-Upgrade::Package-Blacklist:: \"${pattern}\";" <<<"$dump" ||
             die "effective unattended-upgrades Package-Blacklist is missing ${pattern}"
     done
 }
@@ -514,10 +514,12 @@ EOF
 set -euo pipefail
 
 pve_root="${PATCH_GREMLIN_PVE_ROOT:-/etc/pve}"
+pve_root="${pve_root%/}"
+[[ -n "$pve_root" ]] || pve_root="/"
 run_root="${PATCH_GREMLIN_RUN_ROOT:-/run/patch-gremlin}"
 if [[ -n "${PATCH_GREMLIN_COROSYNC_CONF+x}" ]]; then
     corosync_conf="$PATCH_GREMLIN_COROSYNC_CONF"
-elif [[ -n "${PATCH_GREMLIN_PVE_ROOT+x}" ]]; then
+elif [[ "$pve_root" != "/etc/pve" ]]; then
     corosync_conf=""
 else
     corosync_conf="/etc/corosync/corosync.conf"
@@ -532,6 +534,20 @@ stale_after=86400
 log_message() {
     printf '%s\n' "$*"
     command -v logger >/dev/null 2>&1 && logger -t patch-gremlin -- "$*" 2>/dev/null || true
+}
+
+new_invocation_id() {
+    local nonce
+    if [[ -r /proc/sys/kernel/random/uuid ]]; then
+        nonce="$(cat /proc/sys/kernel/random/uuid)"
+    else
+        nonce="$(date +%s).$$.$RANDOM"
+    fi
+    if [[ -n "${INVOCATION_ID:-}" ]]; then
+        printf '%s:%s' "$INVOCATION_ID" "$nonce"
+    else
+        printf 'manual:%s' "$nonce"
+    fi
 }
 
 case "${1:-}" in
@@ -550,11 +566,7 @@ case "${1:-}" in
         fi
         if mkdir "$lock_dir" 2>/dev/null; then
             node="$(hostname)"
-            if [[ -r /proc/sys/kernel/random/uuid ]]; then
-                invocation_id="$(cat /proc/sys/kernel/random/uuid)"
-            else
-                invocation_id="$(date +%s).$$.$RANDOM"
-            fi
+            invocation_id="$(new_invocation_id)"
             owner="$node:$invocation_id"
             printf '%s\n' "$owner" > "$lock_dir/owner"
             date +%s > "$lock_dir/created"
@@ -574,11 +586,7 @@ case "${1:-}" in
             rmdir -- "$lock_dir" 2>/dev/null || true
             if mkdir "$lock_dir" 2>/dev/null; then
                 node="$(hostname)"
-                if [[ -r /proc/sys/kernel/random/uuid ]]; then
-                    invocation_id="$(cat /proc/sys/kernel/random/uuid)"
-                else
-                    invocation_id="$(date +%s).$$.$RANDOM"
-                fi
+                invocation_id="$(new_invocation_id)"
                 owner="$node:$invocation_id"
                 printf '%s\n' "$owner" > "$lock_dir/owner"
                 printf '%s\n' "$now" > "$lock_dir/created"
@@ -596,6 +604,12 @@ case "${1:-}" in
         lock_owner="$(cat "$lock_dir/owner")"
         node="$(hostname)"
         [[ -n "$lock_owner" && "$lock_owner" == "$node:"* ]] || exit 0
+        if [[ -n "${INVOCATION_ID:-}" ]]; then
+            [[ "$lock_owner" == "$node:$INVOCATION_ID:"* ]] || exit 0
+        elif [[ -f "$marker" ]]; then
+            marker_owner="$(cat "$marker" 2>/dev/null || true)"
+            [[ -z "$marker_owner" || "$marker_owner" == "$lock_owner" ]] || exit 0
+        fi
         rm -f -- "$lock_dir/created"
         rm -f -- "$lock_dir/owner"
         rmdir -- "$lock_dir" 2>/dev/null || true
@@ -937,8 +951,11 @@ install_scripts() {
         install -m 755 "$SCRIPT_DIR/health-check.sh" "$(p /usr/local/bin/patch-gremlin-health-check.sh)"
         ok "Installed /usr/local/bin/patch-gremlin-health-check.sh"
     fi
-    if [[ "${ENABLE_PROMETHEUS:-false}" == true && -f "$SCRIPT_DIR/monitoring/prometheus-textfile.sh" ]]; then
-        install -m 755 "$SCRIPT_DIR/monitoring/prometheus-textfile.sh" "$(p /usr/local/bin/patch-gremlin-prometheus-textfile.sh)"
+    if [[ -f "$SCRIPT_DIR/monitoring/prometheus-textfile.sh" ]]; then
+        if [[ "${ENABLE_PROMETHEUS:-false}" == true || -f "$(p /usr/local/bin/patch-gremlin-prometheus-textfile.sh)" || -f "$(p /etc/systemd/system/patch-gremlin-prometheus.service)" ]]; then
+            install -m 755 "$SCRIPT_DIR/monitoring/prometheus-textfile.sh" "$(p /usr/local/bin/patch-gremlin-prometheus-textfile.sh)"
+            ok "Installed /usr/local/bin/patch-gremlin-prometheus-textfile.sh"
+        fi
     fi
     if [[ -f "$SCRIPT_DIR/scripts/patch-gremlin-precheck.sh" ]]; then
         mkdir -p "$(p /usr/local/libexec)"
