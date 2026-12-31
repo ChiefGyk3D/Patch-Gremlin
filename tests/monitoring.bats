@@ -28,6 +28,7 @@ EOF
     APT_STAMP_FILE="$SANDBOX/apt-stamp"
     mkdir -p "$APT_LISTS_DIR"
     : > "$APT_LISTS_DIR/security.debian.org_debian-security_dists_bookworm-security_InRelease"
+    printf 'Package: base-files\n' > "$APT_LISTS_DIR/security.debian.org_debian-security_dists_bookworm-security_main_binary-amd64_Packages"
     : > "$APT_STAMP_FILE"
     export PATCH_GREMLIN_APT_LISTS_DIR="$APT_LISTS_DIR"
     export PATCH_GREMLIN_APT_STAMP_FILE="$APT_STAMP_FILE"
@@ -470,6 +471,7 @@ EOF
     : > "$lists/deb.debian.org_debian_dists_bookworm_InRelease"
     : > "$lists/security.debian.org_debian-security_dists_bookworm-security_InRelease"
     : > "$lists/security.ubuntu.com_ubuntu_dists_noble-security_Release"
+    printf 'Package: base-files\n' > "$lists/security.debian.org_debian-security_dists_bookworm-security_main_binary-amd64_Packages"
     : > "$stamp"
     touch -d "@$t_main" "$lists/deb.debian.org_debian_dists_bookworm_InRelease"
     touch -d "@$t_sec_old" "$lists/security.debian.org_debian-security_dists_bookworm-security_InRelease"
@@ -511,6 +513,7 @@ EOF
     t_new=$((now - 100))
     : > "$lists/deb.debian.org_debian_dists_bookworm_InRelease"
     : > "$lists/deb.debian.org_debian_dists_bookworm-updates_Release"
+    printf 'Package: base-files\n' > "$lists/deb.debian.org_debian_dists_bookworm_main_binary-amd64_Packages.lz4"
     touch -d "@$t_old" "$lists/deb.debian.org_debian_dists_bookworm_InRelease"
     touch -d "@$t_new" "$lists/deb.debian.org_debian_dists_bookworm-updates_Release"
 
@@ -550,6 +553,7 @@ EOF
     out="$SANDBOX/textfiles"; real_lists="$SANDBOX/real-lists"
     mkdir -p "$out" "$real_lists"
     : > "$real_lists/security.debian.org_dists_bookworm-security_InRelease"
+    printf 'Package: base-files\n' > "$real_lists/security.debian.org_dists_bookworm-security_main_binary-amd64_Packages"
 
     # Symlinked lists dir (both without and with trailing slash)
     ln -s "$real_lists" "$SANDBOX/lists-link"
@@ -582,6 +586,7 @@ EOF
     future_lists="$SANDBOX/future-lists"; mkdir -p "$future_lists"
     future_ts=$(( $(date +%s) + 3600 ))
     : > "$future_lists/security.debian.org_dists_bookworm-security_InRelease"
+    printf 'Package: base-files\n' > "$future_lists/security.debian.org_dists_bookworm-security_main_binary-amd64_Packages"
     touch -d "@$future_ts" "$future_lists/security.debian.org_dists_bookworm-security_InRelease"
     run env PATCH_GREMLIN_TEXTFILE_DIR="$out" \
         PATCH_GREMLIN_APT_LISTS_DIR="$future_lists" \
@@ -680,6 +685,7 @@ EOF
     out="$SANDBOX/textfiles"; mixed="$SANDBOX/mixed-lists"
     mkdir -p "$out" "$mixed"
     : > "$mixed/security.debian.org_debian-security_dists_bookworm-security_InRelease"
+    printf 'Package: base-files\n' > "$mixed/security.debian.org_debian-security_dists_bookworm-security_main_binary-amd64_Packages"
     : > "$SANDBOX/sym-target"
     ln -s "$SANDBOX/sym-target" "$mixed/deb.debian.org_debian_dists_bookworm_InRelease"
 
@@ -699,6 +705,7 @@ EOF
     mkdir -p "$out" "$stale_lists"
     stale_ts=$(( $(date +%s) - 432000 ))
     : > "$stale_lists/security.debian.org_debian-security_dists_bookworm-security_InRelease"
+    printf 'Package: base-files\n' > "$stale_lists/security.debian.org_debian-security_dists_bookworm-security_main_binary-amd64_Packages"
     touch -d "@$stale_ts" "$stale_lists/security.debian.org_debian-security_dists_bookworm-security_InRelease"
 
     run env PATCH_GREMLIN_TEXTFILE_DIR="$out" \
@@ -712,6 +719,46 @@ EOF
     grep -q '^patch_gremlin_apt_lists_age_seconds [0-9][0-9]*$' "$out/patch_gremlin.prom"
     refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
     refute grep -q '^patch_gremlin_held_back_packages' "$out/patch_gremlin.prom"
+}
+
+@test "prometheus textfile: missing, empty, or symlinked package indexes fail closed" {
+    out="$SANDBOX/textfiles"; no_pkg="$SANDBOX/no-pkg-lists"
+    mkdir -p "$out" "$no_pkg"
+    : > "$no_pkg/security.debian.org_debian-security_dists_bookworm-security_InRelease"
+
+    # Release file present without any *_Packages index must fail closed.
+    run env PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_LISTS_DIR="$no_pkg" \
+        PATCH_GREMLIN_APT_STAMP_FILE="$SANDBOX/no-such-stamp" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 0' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
+
+    # Only a zero-byte *_Packages file must fail closed.
+    : > "$no_pkg/security.debian.org_debian-security_dists_bookworm-security_main_binary-amd64_Packages"
+    run env PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_LISTS_DIR="$no_pkg" \
+        PATCH_GREMLIN_APT_STAMP_FILE="$SANDBOX/no-such-stamp" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 0' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
+
+    # Symlinked *_Packages file must fail closed even alongside a real one.
+    printf 'Package: base-files\n' > "$no_pkg/security.debian.org_debian-security_dists_bookworm-security_main_binary-amd64_Packages"
+    printf 'Package: curl\n' > "$SANDBOX/real-pkg"
+    ln -s "$SANDBOX/real-pkg" "$no_pkg/deb.debian.org_debian_dists_bookworm_main_binary-amd64_Packages"
+    run env PATCH_GREMLIN_TEXTFILE_DIR="$out" \
+        PATCH_GREMLIN_APT_LISTS_DIR="$no_pkg" \
+        PATCH_GREMLIN_APT_STAMP_FILE="$SANDBOX/no-such-stamp" \
+        PATCH_GREMLIN_APT_SIMULATION_FILE="$FIXTURES/apt-empty.txt" \
+        bash "$REPO_ROOT/monitoring/prometheus-textfile.sh"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'patch_gremlin_collector_success 0' "$out/patch_gremlin.prom"
+    refute grep -q '^patch_gremlin_pending_packages' "$out/patch_gremlin.prom"
 }
 
 @test "prometheus textfile: classifies Ubuntu security and ESM origins alongside Debian and Proxmox" {

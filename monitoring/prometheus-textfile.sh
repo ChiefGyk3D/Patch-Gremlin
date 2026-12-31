@@ -72,8 +72,8 @@ apt_lists_ok=false
 effective_lists_mtime=0
 
 check_apt_lists_freshness() {
-    local f base mtime all_mtime=0 sec_mtime=0 lists_mtime=0 stamp_mtime=0
-    local -a all_files=()
+    local f base mtime all_mtime=0 sec_mtime=0 lists_mtime=0 stamp_mtime=0 has_pkg_index=false
+    local -a all_files=() pkg_files=()
 
     if [[ -z "$APT_LISTS_DIR" || "$APT_LISTS_DIR" == */ || ! -d "$APT_LISTS_DIR" || -L "$APT_LISTS_DIR" || ! -r "$APT_LISTS_DIR" || ! -x "$APT_LISTS_DIR" ]]; then
         return 1
@@ -85,6 +85,28 @@ check_apt_lists_freshness() {
     done
 
     if ((${#all_files[@]} == 0)); then
+        return 1
+    fi
+
+    for f in "$APT_LISTS_DIR"/*_Packages "$APT_LISTS_DIR"/*_Packages.*; do
+        [[ -e "$f" || -L "$f" ]] || continue
+        pkg_files+=("$f")
+    done
+
+    if ((${#pkg_files[@]} == 0)); then
+        return 1
+    fi
+
+    for f in "${pkg_files[@]}"; do
+        if [[ -L "$f" || ! -f "$f" || ! -r "$f" ]]; then
+            return 1
+        fi
+        if [[ -s "$f" ]]; then
+            has_pkg_index=true
+        fi
+    done
+
+    if [[ "$has_pkg_index" != true ]]; then
         return 1
     fi
 

@@ -20,8 +20,10 @@ Before emitting pending package counts, the collector validates APT list
 freshness and fails closed if APT state or commands are broken:
 
 - `PATCH_GREMLIN_APT_LISTS_DIR` (default `/var/lib/apt/lists`) must be a real,
-  non-symlink directory containing regular, non-symlink `*_InRelease` or
-  `*_Release` files with non-future modification times (`<= now + 60`).
+  non-symlink directory (without a trailing slash) containing regular,
+  non-symlink `*_InRelease` or `*_Release` files with non-future modification
+  times (`<= now + 60`) and regular, non-symlink `*_Packages` (or
+  `*_Packages.*`) package index files with at least one non-empty index.
   Security release files (`*-security*`) are preferred when present; otherwise
   all release files are inspected, taking the oldest mtime.
 - `PATCH_GREMLIN_APT_STAMP_FILE` (default
