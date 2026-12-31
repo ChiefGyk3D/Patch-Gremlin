@@ -809,6 +809,19 @@ EOF
     [ "$status" -ne 0 ]
     [[ "$output" == *"python3"* ]]
     [ ! -e "$ROOTDIR/etc/systemd/system/update-notifier.service" ]
+
+    run env PATH="$HELPERS:$nopy_bin" \
+        PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_NON_INTERACTIVE=true \
+        PATCH_GREMLIN_OS_TYPE=debian \
+        UPDATE_TYPE=security UPDATE_SCHEDULE=daily UPDATE_TIME=02:00 \
+        SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc \
+        ENABLE_PROMETHEUS=true PROMETHEUS_TEXTFILE_DIR=/var/lib/node_exporter/textfile_collector \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --non-interactive
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"python3"* ]]
+    [ ! -e "$ROOTDIR/etc/systemd/system/patch-gremlin-prometheus.service" ]
 }
 
 @test "setup: rejects insecure health-check URL and incomplete Pushover credentials" {

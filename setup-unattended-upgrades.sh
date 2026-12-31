@@ -517,7 +517,7 @@ EOF
 install_debian_updates() {
     if [[ "$SKIP_PACKAGE_INSTALL" != "true" ]]; then
         local -a apt_pkgs=(unattended-upgrades apt-listchanges)
-        if [[ "${ENABLE_EVENTS:-false}" == true ]]; then
+        if [[ "${ENABLE_EVENTS:-false}" == true || "${ENABLE_PROMETHEUS:-false}" == true ]]; then
             apt_pkgs+=(python3)
         fi
         say "${YELLOW}Installing ${apt_pkgs[*]}...${NC}"
@@ -636,7 +636,7 @@ install_rhel_updates() {
     pkg="$(automatic_package_name)"
     if [[ "$SKIP_PACKAGE_INSTALL" != "true" ]]; then
         local -a rhel_pkgs=("$pkg")
-        if [[ "${ENABLE_EVENTS:-false}" == true ]]; then
+        if [[ "${ENABLE_EVENTS:-false}" == true || "${ENABLE_PROMETHEUS:-false}" == true ]]; then
             rhel_pkgs+=(python3)
         fi
         say "${YELLOW}Installing ${rhel_pkgs[*]}...${NC}"
@@ -809,18 +809,20 @@ install_scripts() {
         install -m 755 "$SCRIPT_DIR/monitoring/prometheus-textfile.sh" "$(p /usr/local/bin/patch-gremlin-prometheus-textfile.sh)"
     fi
     if [[ "${ENABLE_PROMETHEUS:-false}" == true ]]; then
+        require_python3 "ENABLE_PROMETHEUS=true"
         ensure_managed_dir "${PROMETHEUS_TEXTFILE_DIR:-/var/lib/node_exporter/textfile_collector}" 0755 "PROMETHEUS_TEXTFILE_DIR"
     fi
     if [[ "${ENABLE_EVENTS:-false}" == true ]]; then
-        require_events_python3
+        require_python3 "ENABLE_EVENTS=true"
         ensure_events_dir "${EVENTS_FILE:-/var/log/patch-gremlin/events.jsonl}"
     fi
     mkdir -p "$(p /var/lib/patch-gremlin)"
     ensure_cli_home
 }
 
-require_events_python3() {
-    command -v python3 >/dev/null 2>&1 || die "ENABLE_EVENTS=true requires python3 for safe no-follow SIEM event writes"
+require_python3() {
+    local feature="${1:-managed directory creation}"
+    command -v python3 >/dev/null 2>&1 || die "$feature requires python3 for safe no-follow directory operations"
 }
 
 # Validate and pre-create a root-managed directory referenced by systemd
@@ -899,10 +901,10 @@ validate_managed_dir() {
 }
 
 ensure_managed_dir() {
-    local raw_path="$1" mode="$2" label="$3" target
+    local raw_path="$1" mode="$2" label="$3"
     validate_managed_dir "$raw_path" "$label"
-    if command -v python3 >/dev/null 2>&1; then
-        python3 -I -c '
+    require_python3 "$label"
+    python3 -I -c '
 import grp
 import os
 import stat
@@ -987,17 +989,6 @@ finally:
     if dir_fd >= 0:
         os.close(dir_fd)
 ' "${PG_ROOT:-}" "$raw_path" "$mode" "$label" || die "Failed to safely create $label ($raw_path)"
-        return 0
-    fi
-    target="$(p "$raw_path")"
-    if [[ ! -d "$target" ]]; then
-        if [[ $EUID -eq 0 ]]; then
-            install -d -m "$mode" -o root -g root -- "$target"
-        else
-            install -d -m "$mode" -- "$target"
-        fi
-    fi
-    validate_managed_dir "$raw_path" "$label"
 }
 
 validate_events_path() {
@@ -1327,11 +1318,14 @@ gather_settings() {
             PROMETHEUS_TEXTFILE_DIR="${PROMETHEUS_TEXTFILE_DIR%/}"
         fi
         validate_managed_dir "$PROMETHEUS_TEXTFILE_DIR" "PROMETHEUS_TEXTFILE_DIR"
+        if [[ "$SKIP_PACKAGE_INSTALL" == "true" ]]; then
+            require_python3 "ENABLE_PROMETHEUS=true"
+        fi
     fi
     if [[ "$ENABLE_EVENTS" == true ]]; then
         validate_events_path "$EVENTS_FILE"
         if [[ "$SKIP_PACKAGE_INSTALL" == "true" ]]; then
-            require_events_python3
+            require_python3 "ENABLE_EVENTS=true"
         fi
     fi
 
