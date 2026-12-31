@@ -1680,7 +1680,7 @@ main() {
         REBOOT_REQUIRED=1
     fi
 
-    if [[ "$NOTIFY_ON" == "changes" && "$UPDATE_STATUS" == "no-updates" ]]; then
+    if [[ "$NOTIFY_ON" == "changes" && "$UPDATE_STATUS" == "no-updates" && "$REBOOT_REQUIRED" -ne 1 ]]; then
         log "INFO: nothing changed and NOTIFY_ON=changes, skipping notification"
         NOTIFICATION_SENT=true
         [[ "$DRY_RUN" == "true" ]] || write_state

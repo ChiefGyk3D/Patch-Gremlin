@@ -261,3 +261,15 @@ run_precheck() {
     grep -Fxq 'quorum_status=lost' "$SANDBOX/state/precheck"
     grep -Fxq 'quorum_ok=0' "$SANDBOX/state/precheck"
 }
+
+@test "precheck: rejects leading-zero octal-looking thresholds and fails closed" {
+    run_precheck STUB_DF_ROOT_AVAIL=4 PATCH_GREMLIN_MIN_ROOT_MIB=08
+    [ "$status" -ne 0 ]
+    grep -Fxq 'precheck_status=blocked' "$SANDBOX/state/precheck"
+    grep -Fq 'invalid PATCH_GREMLIN_MIN_ROOT_MIB' "$SANDBOX/state/precheck"
+
+    run_precheck STUB_DF_BOOT_AVAIL=4 PATCH_GREMLIN_MIN_BOOT_MIB=08
+    [ "$status" -ne 0 ]
+    grep -Fxq 'precheck_status=blocked' "$SANDBOX/state/precheck"
+    grep -Fq 'invalid PATCH_GREMLIN_MIN_BOOT_MIB' "$SANDBOX/state/precheck"
+}

@@ -515,6 +515,13 @@ set -euo pipefail
 
 pve_root="${PATCH_GREMLIN_PVE_ROOT:-/etc/pve}"
 run_root="${PATCH_GREMLIN_RUN_ROOT:-/run/patch-gremlin}"
+if [[ -n "${PATCH_GREMLIN_COROSYNC_CONF+x}" ]]; then
+    corosync_conf="$PATCH_GREMLIN_COROSYNC_CONF"
+elif [[ -n "${PATCH_GREMLIN_PVE_ROOT+x}" ]]; then
+    corosync_conf=""
+else
+    corosync_conf="/etc/corosync/corosync.conf"
+fi
 lock_parent="$pve_root/priv"
 lock_dir="$lock_parent/patch-gremlin-upgrade.lock"
 marker="$run_root/patch-gremlin-proxmox-lock.marker"
@@ -530,12 +537,16 @@ log_message() {
 case "${1:-}" in
     acquire)
         if [[ ! -f "$pve_root/corosync.conf" ]]; then
+            if [[ -n "$corosync_conf" && -f "$corosync_conf" ]]; then
+                log_message "Proxmox cluster config exists at $corosync_conf but $pve_root/corosync.conf is unavailable; refusing unserialized upgrade"
+                exit 1
+            fi
             log_message "Proxmox node is not clustered; continuing without the cluster upgrade lock"
             exit 0
         fi
         if [[ ! -d "$lock_parent" ]]; then
-            log_message "Proxmox cluster lock path is absent; continuing without the cluster upgrade lock"
-            exit 0
+            log_message "Proxmox cluster lock path is absent; refusing unserialized upgrade"
+            exit 1
         fi
         if mkdir "$lock_dir" 2>/dev/null; then
             node="$(hostname)"
@@ -599,20 +610,24 @@ esac
 EOF
 }
 
-# ---------------------------------------------------------------------------
-# Debian / Ubuntu
-# ---------------------------------------------------------------------------
-install_debian_updates() {
-    if [[ "$SKIP_PACKAGE_INSTALL" != "true" ]]; then
-        say "${YELLOW}Installing unattended-upgrades...${NC}"
-        apt-get update
-        apt-get install -y unattended-upgrades apt-listchanges
-    fi
-
-    if [[ "$PROFILE" == "proxmox" ]]; then
-        local reboot_time
+write_proxmox_apt_policy() {
+    local existing reboot_time="" verbose=""
+    existing="$(p /etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox)"
+    if [[ -n "${UPDATE_TIME:-}" ]]; then
         reboot_time="$(time_plus_minutes "$UPDATE_TIME" 60)"
-        write_file /etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox 644 <<EOF
+    elif [[ -f "$existing" && ! -L "$existing" ]]; then
+        reboot_time="$(sed -n 's/^Unattended-Upgrade::Automatic-Reboot-Time "\([0-9][0-9]:[0-9][0-9]\)";$/\1/p' "$existing" | head -n1)"
+    fi
+    validate_time "${reboot_time:-}" || reboot_time="03:00"
+
+    if [[ -n "${VERBOSE_LOGGING:-}" ]]; then
+        verbose="$VERBOSE_LOGGING"
+    elif [[ -f "$existing" && ! -L "$existing" ]]; then
+        verbose="$(sed -n 's/^Unattended-Upgrade::Verbose "\(true\|false\)";$/\1/p' "$existing" | head -n1)"
+    fi
+    [[ "$verbose" =~ ^(true|false)$ ]] || verbose="false"
+
+    write_file /etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox 644 <<EOF
 // Managed by Patch Gremlin v${PATCH_GREMLIN_VERSION}.
 // Proxmox packages are intentionally excluded and remain manually updated.
 #clear Unattended-Upgrade::Allowed-Origins;
@@ -639,8 +654,24 @@ Unattended-Upgrade::Remove-New-Unused-Dependencies "false";
 APT::Get::AllowUnauthenticated "false";
 Unattended-Upgrade::SyslogEnable "true";
 Unattended-Upgrade::SyslogFacility "daemon";
-Unattended-Upgrade::Verbose "${VERBOSE_LOGGING}";
+Unattended-Upgrade::Verbose "${verbose}";
 EOF
+}
+
+# ---------------------------------------------------------------------------
+# Debian / Ubuntu
+# ---------------------------------------------------------------------------
+install_debian_updates() {
+    if [[ "$SKIP_PACKAGE_INSTALL" != "true" ]]; then
+        say "${YELLOW}Installing unattended-upgrades...${NC}"
+        apt-get update
+        apt-get install -y unattended-upgrades apt-listchanges
+    fi
+
+    if [[ "$PROFILE" == "proxmox" ]]; then
+        local reboot_time
+        reboot_time="$(time_plus_minutes "$UPDATE_TIME" 60)"
+        write_proxmox_apt_policy
         install_proxmox_controls
         verify_proxmox_apt_policy
     else
@@ -971,6 +1002,46 @@ refresh_unit_home() {
     mv -f -- "$tmp" "$unit"
 }
 
+install_upgrade_dropin() {
+    # The notifier is triggered by the upgrade unit finishing, NOT by a timer
+    # racing it. Previously both fired at UPDATE_TIME with independent
+    # RandomizedDelaySec=30min, so roughly half the time the notification
+    # described the *previous* run.
+    local upgrade_unit
+    if [[ "$OS_TYPE" == "debian" ]]; then
+        upgrade_unit="apt-daily-upgrade.service"
+    else
+        [[ -n "$AUTOMATIC_UNIT" ]] || resolve_automatic_units
+        upgrade_unit="${AUTOMATIC_UNIT}.service"
+    fi
+
+    if [[ "$PROFILE" == "proxmox" ]]; then
+        write_file "/etc/systemd/system/${upgrade_unit}.d/patch-gremlin.conf" 644 <<EOF
+# Managed by Patch Gremlin. Serialize clustered upgrades, run pre-patch checks, and only list restarts.
+[Service]
+Environment=NEEDRESTART_MODE=l
+ExecCondition=/usr/local/libexec/patch-gremlin-proxmox-lock acquire
+ExecStartPre=/usr/local/libexec/patch-gremlin-precheck
+ExecStopPost=/usr/local/libexec/patch-gremlin-proxmox-lock release
+ExecStartPost=-/usr/bin/systemctl start --no-block update-notifier.service
+EOF
+    elif [[ "$OS_TYPE" == "debian" ]]; then
+        write_file "/etc/systemd/system/${upgrade_unit}.d/patch-gremlin.conf" 644 <<EOF
+# Managed by Patch Gremlin - run pre-patch safety checks and notify once the upgrade run has finished.
+[Service]
+ExecStartPre=/usr/local/libexec/patch-gremlin-precheck
+ExecStartPost=-/usr/bin/systemctl start --no-block update-notifier.service
+EOF
+    else
+        write_file "/etc/systemd/system/${upgrade_unit}.d/patch-gremlin.conf" 644 <<EOF
+# Managed by Patch Gremlin - notify once the upgrade run has finished.
+[Service]
+ExecStartPost=-/usr/bin/systemctl start --no-block update-notifier.service
+EOF
+    fi
+    ok "Hooked notifications onto ${upgrade_unit}"
+}
+
 install_units() {
     write_file /etc/systemd/system/update-notifier.service 644 <<EOF
 [Unit]
@@ -1011,44 +1082,7 @@ ReadWritePaths=/var/lib/patch-gremlin /run$([[ "$ENABLE_EVENTS" == true ]] && pr
 EOF
     ok "Installed update-notifier.service"
     migrate_home_dropin
-
-    # The notifier is triggered by the upgrade unit finishing, NOT by a timer
-    # racing it. Previously both fired at UPDATE_TIME with independent
-    # RandomizedDelaySec=30min, so roughly half the time the notification
-    # described the *previous* run.
-    local upgrade_unit
-    if [[ "$OS_TYPE" == "debian" ]]; then
-        upgrade_unit="apt-daily-upgrade.service"
-    else
-        [[ -n "$AUTOMATIC_UNIT" ]] || resolve_automatic_units
-        upgrade_unit="${AUTOMATIC_UNIT}.service"
-    fi
-
-    if [[ "$PROFILE" == "proxmox" ]]; then
-        write_file "/etc/systemd/system/${upgrade_unit}.d/patch-gremlin.conf" 644 <<EOF
-# Managed by Patch Gremlin. Serialize clustered upgrades, run pre-patch checks, and only list restarts.
-[Service]
-Environment=NEEDRESTART_MODE=l
-ExecCondition=/usr/local/libexec/patch-gremlin-proxmox-lock acquire
-ExecStartPre=/usr/local/libexec/patch-gremlin-precheck
-ExecStopPost=/usr/local/libexec/patch-gremlin-proxmox-lock release
-ExecStartPost=-/usr/bin/systemctl start --no-block update-notifier.service
-EOF
-    elif [[ "$OS_TYPE" == "debian" ]]; then
-        write_file "/etc/systemd/system/${upgrade_unit}.d/patch-gremlin.conf" 644 <<EOF
-# Managed by Patch Gremlin - run pre-patch safety checks and notify once the upgrade run has finished.
-[Service]
-ExecStartPre=/usr/local/libexec/patch-gremlin-precheck
-ExecStartPost=-/usr/bin/systemctl start --no-block update-notifier.service
-EOF
-    else
-        write_file "/etc/systemd/system/${upgrade_unit}.d/patch-gremlin.conf" 644 <<EOF
-# Managed by Patch Gremlin - notify once the upgrade run has finished.
-[Service]
-ExecStartPost=-/usr/bin/systemctl start --no-block update-notifier.service
-EOF
-    fi
-    ok "Hooked notifications onto ${upgrade_unit}"
+    install_upgrade_dropin
 
     # Optional heartbeat timer. Note there is no Requires= in [Unit]: that
     # would make systemd activate the service the moment the timer starts,
@@ -1549,7 +1583,16 @@ main() {
     # a half-upgraded install behind.
     if [[ "$update_only" == "true" ]]; then
         say "${GREEN}Refreshing installed components...${NC}"
+        if [[ "$OS_TYPE" == "debian" && "$PROFILE" != "proxmox" && -f "$(p /etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox)" ]]; then
+            PROFILE="proxmox"
+        fi
         install_scripts
+        if [[ "$PROFILE" == "proxmox" ]]; then
+            write_proxmox_apt_policy
+            install_proxmox_controls
+            verify_proxmox_apt_policy
+        fi
+        install_upgrade_dropin
         refresh_unit_home
         migrate_home_dropin
         remove_legacy_artifacts

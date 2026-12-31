@@ -394,7 +394,8 @@ MATRIX_ROOM_ID="!room:example.org"'
 @test "NOTIFY_ON=changes stays silent when nothing changed" {
     write_secrets 'DISCORD_WEBHOOK="https://discord.com/api/webhooks/1/abc"'
     run_notifier PATCH_GREMLIN_LOG_FILE="$FIXTURES/uu-no-updates.log" \
-                 PATCH_GREMLIN_OS_TYPE=debian PATCH_GREMLIN_NOTIFY_ON=changes
+                 PATCH_GREMLIN_OS_TYPE=debian PATCH_GREMLIN_NOTIFY_ON=changes \
+                 PATCH_GREMLIN_REBOOT_REQUIRED_FILE="$SANDBOX/no-reboot"
     [ "$status" -eq 0 ]
     [ ! -e "$STUB_CAPTURE_DIR/payload-1" ]
 }
@@ -640,4 +641,20 @@ PUSHOVER_MODE="summary"'
     [ "$status" -eq 0 ]
     grep -rqF 'priority=1' "$STUB_CAPTURE_DIR"/payload-*
     grep -rqF 'insufficient%20free%20space' "$STUB_CAPTURE_DIR"/payload-*
+}
+
+@test "e2e: NOTIFY_ON=changes still notifies on no-updates when reboot-required exists" {
+    : > "$SANDBOX/reboot-required"
+    write_secrets '
+PUSHOVER_TOKEN="tok123"
+PUSHOVER_USER="usr456"
+PUSHOVER_MODE="summary"
+PUSHOVER_QUIET_ON_NO_CHANGE="true"'
+
+    run_notifier PATCH_GREMLIN_LOG_FILE="$FIXTURES/uu-no-updates.log" \
+                 PATCH_GREMLIN_OS_TYPE=debian STUB_UPGRADABLE="" \
+                 PATCH_GREMLIN_NOTIFY_ON=changes \
+                 PATCH_GREMLIN_REBOOT_REQUIRED_FILE="$SANDBOX/reboot-required"
+    [ "$status" -eq 0 ]
+    grep -rqF 'priority=0' "$STUB_CAPTURE_DIR"/payload-*
 }

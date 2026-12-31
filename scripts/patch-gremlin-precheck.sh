@@ -222,7 +222,7 @@ check_fs_space() {
         add_failure "cannot parse free space on ${label}"
         return 0
     fi
-    if ((avail < min_mib)); then
+    if ((10#$avail < 10#$min_mib)); then
         add_failure "insufficient free space on ${label} (${avail} MiB available, need ${min_mib} MiB)"
     fi
 }
@@ -322,12 +322,12 @@ main() {
             CMD_TIMEOUT=15
             add_failure "invalid PATCH_GREMLIN_PRECHECK_TIMEOUT configuration"
         fi
-        if [[ ! "$MIN_ROOT_MIB" =~ ^[0-9]{1,9}$ ]]; then
+        if [[ ! "$MIN_ROOT_MIB" =~ ^(0|[1-9][0-9]{0,8})$ ]]; then
             add_failure "invalid PATCH_GREMLIN_MIN_ROOT_MIB configuration"
         else
             check_fs_space "/" "$ROOT_FS" "$MIN_ROOT_MIB"
         fi
-        if [[ ! "$MIN_BOOT_MIB" =~ ^[0-9]{1,9}$ ]]; then
+        if [[ ! "$MIN_BOOT_MIB" =~ ^(0|[1-9][0-9]{0,8})$ ]]; then
             add_failure "invalid PATCH_GREMLIN_MIN_BOOT_MIB configuration"
         elif [[ -L "$BOOT_FS" ]]; then
             local resolved_boot

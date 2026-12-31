@@ -175,8 +175,9 @@ default_install() {
     : > "$noncluster_root/corosync.conf"
     run env PATCH_GREMLIN_PVE_ROOT="$noncluster_root" \
         PATCH_GREMLIN_RUN_ROOT="$cluster_run_root" "$lock" acquire
-    [ "$status" -eq 0 ]
+    [ "$status" -ne 0 ]
     [[ "$output" == *"lock path is absent"* ]]
+    [[ "$output" == *"refusing unserialized upgrade"* ]]
 
     proxmox_root="$ROOTDIR"
     ROOTDIR="$(mktemp -d "$BATS_TEST_TMPDIR/default-profile.XXXXXX")"
@@ -1194,4 +1195,60 @@ EOF
         LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc
     [ "$status" -eq 0 ]
     [ -f "$ROOTDIR/etc/apt/apt.conf.d/50unattended-upgrades" ]
+}
+
+@test "setup: proxmox lock fails closed when /etc/corosync/corosync.conf exists without /etc/pve/corosync.conf" {
+    stage_proxmox_lock_helper
+    lock="$ROOTDIR/usr/local/libexec/patch-gremlin-proxmox-lock"
+    empty_pve="$(mktemp -d "$BATS_TEST_TMPDIR/empty-pve.XXXXXX")"
+    run_root="$(mktemp -d "$BATS_TEST_TMPDIR/corosync-fallback-run.XXXXXX")"
+    fallback_corosync="$BATS_TEST_TMPDIR/corosync.conf"
+    : > "$fallback_corosync"
+
+    run env PATCH_GREMLIN_PVE_ROOT="$empty_pve" \
+        PATCH_GREMLIN_COROSYNC_CONF="$fallback_corosync" \
+        PATCH_GREMLIN_RUN_ROOT="$run_root" "$lock" acquire
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"refusing unserialized upgrade"* ]]
+}
+
+@test "setup: --update-only refreshes Proxmox APT blacklist, lock helper, and ExecStartPre drop-in" {
+    run env PATH="$HELPERS:$PATH" PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_OS_TYPE=debian UPDATE_TYPE=security UPDATE_SCHEDULE=daily \
+        UPDATE_TIME=02:30 SECRET_MODE=local VERBOSE_LOGGING=false AUTO_REBOOT=false \
+        LOCAL_DISCORD_WEBHOOK=https://discord.com/api/webhooks/1/abc \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --non-interactive --profile proxmox
+    [ "$status" -eq 0 ]
+    echo "SENTINEL" >> "$ROOTDIR/etc/update-notifier/secrets.conf"
+
+    # Simulate an older pre-#82 Proxmox install missing Package-Blacklist and ExecStartPre.
+    cat > "$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox" <<'EOF'
+#clear Unattended-Upgrade::Allowed-Origins;
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Origins-Pattern {
+        "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+        "origin=Debian,codename=${distro_codename}-security";
+};
+Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::Automatic-Reboot-Time "03:30";
+APT::Get::AllowUnauthenticated "false";
+Unattended-Upgrade::Verbose "false";
+EOF
+    cat > "$ROOTDIR/etc/systemd/system/apt-daily-upgrade.service.d/patch-gremlin.conf" <<'EOF'
+[Service]
+ExecCondition=/usr/local/libexec/patch-gremlin-proxmox-lock acquire
+ExecStopPost=/usr/local/libexec/patch-gremlin-proxmox-lock release
+ExecStartPost=-/usr/bin/systemctl start --no-block update-notifier.service
+EOF
+
+    run env PATH="$HELPERS:$PATH" PATCH_GREMLIN_ROOT="$ROOTDIR" \
+        PATCH_GREMLIN_OS_TYPE=debian \
+        bash "$REPO_ROOT/setup-unattended-upgrades.sh" --update-only
+    [ "$status" -eq 0 ]
+    grep -q SENTINEL "$ROOTDIR/etc/update-notifier/secrets.conf"
+    grep -Fxq 'ExecStartPre=/usr/local/libexec/patch-gremlin-precheck' \
+        "$ROOTDIR/etc/systemd/system/apt-daily-upgrade.service.d/patch-gremlin.conf"
+    grep -Fq '"pve-*";' "$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox"
+    grep -Fxq 'Unattended-Upgrade::Automatic-Reboot-Time "03:30";' \
+        "$ROOTDIR/etc/apt/apt.conf.d/99zz-patch-gremlin-proxmox"
 }
