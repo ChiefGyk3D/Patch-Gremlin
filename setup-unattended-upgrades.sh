@@ -314,8 +314,14 @@ run_dpkg_query_probe() {
     dq_rc=$?
     set -e
     # Append a sentinel byte so command substitution preserves every trailing newline.
-    dq_out_raw="$(cat "$out_file"; printf 'x')"
-    dq_err_raw="$(cat "$err_file"; printf 'x')"
+    dq_out_raw="$(
+        cat "$out_file"
+        printf 'x'
+    )"
+    dq_err_raw="$(
+        cat "$err_file"
+        printf 'x'
+    )"
     rm -f -- "$out_file" "$err_file"
 
     if ((dq_rc == 0)); then

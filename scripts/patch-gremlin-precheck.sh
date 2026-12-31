@@ -59,7 +59,7 @@ CMD_TIMEOUT="${PATCH_GREMLIN_PRECHECK_TIMEOUT:-15}"
 FORCE_SYSTEMCTL="${PATCH_GREMLIN_FORCE_SYSTEMCTL:-false}"
 
 PRECHECK_TMP=""
-# shellcheck disable=SC2317 # invoked via EXIT trap
+# shellcheck disable=SC2317,SC2329 # invoked via EXIT trap
 cleanup() {
     if [[ -n "$PRECHECK_TMP" ]]; then
         rm -f -- "$PRECHECK_TMP"
