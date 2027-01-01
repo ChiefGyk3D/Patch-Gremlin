@@ -611,7 +611,7 @@ chat-formatted message:
   "pending_total": 12,
   "pending_security": 2,
   "timestamp": "2026-08-21T02:14:07.000Z",
-  "version": "2.1.1"
+  "version": "2.2.0"
 }
 ```
 

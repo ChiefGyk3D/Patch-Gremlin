@@ -7,7 +7,7 @@
 
 set -euo pipefail
 
-PATCH_GREMLIN_VERSION="2.1.1"
+PATCH_GREMLIN_VERSION="2.2.0"
 
 STATE_DIR="${PATCH_GREMLIN_STATE_DIR:-/var/lib/patch-gremlin}"
 STATE_DIR="${STATE_DIR%/}"
