@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-31
+
 ### Added
 
 - Auto-detect Proxmox VE hosts in `setup-unattended-upgrades.sh` and select
@@ -40,6 +42,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   security origins.
 - Emit complete `# HELP` and `# TYPE` gauge metadata for every emitted metric
   in `patch_gremlin.prom`.
+
+### Changed
+
+- Re-pin GitHub Actions reusable workflow callers to GYST v1.45.0 and enforce
+  `shellcheck --severity=style` and `shfmt` formatting in CI.
 
 ### Fixed
 
@@ -269,7 +276,8 @@ the new secret layout and trigger wiring are applied.
 
 Initial releases. See the git history for details.
 
-[Unreleased]: https://github.com/ChiefGyk3D/Patch-Gremlin/compare/v2.1.1...HEAD
+[Unreleased]: https://github.com/ChiefGyk3D/Patch-Gremlin/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/ChiefGyk3D/Patch-Gremlin/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/ChiefGyk3D/Patch-Gremlin/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/ChiefGyk3D/Patch-Gremlin/compare/v2.0.2...v2.1.0
 [2.0.2]: https://github.com/ChiefGyk3D/Patch-Gremlin/compare/v2.0.1...v2.0.2
